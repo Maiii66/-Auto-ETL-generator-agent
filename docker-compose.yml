@@ -1,0 +1,24 @@
+services:
+  source_db:
+    image: postgres:16
+    container_name: etl_source_db
+    environment:
+      POSTGRES_USER: source_user
+      POSTGRES_PASSWORD: ${SOURCE_DB_PASSWORD}
+      POSTGRES_DB: source_db
+    ports: ["5433:5432"]
+    volumes: [source_data:/var/lib/postgresql/data]
+
+  sandbox_db:
+    image: postgres:16
+    container_name: etl_sandbox_db
+    environment:
+      POSTGRES_USER: sandbox_user
+      POSTGRES_PASSWORD: ${SANDBOX_DB_PASSWORD}
+      POSTGRES_DB: sandbox_db
+    ports: ["5434:5432"]
+    volumes: [sandbox_data:/var/lib/postgresql/data]
+
+volumes:
+  source_data:
+  sandbox_data:
