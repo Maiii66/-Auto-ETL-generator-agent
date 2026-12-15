@@ -1,0 +1,13 @@
+pandas
+sqlalchemy
+psycopg2-binary
+python-dotenv
+pyyaml
+watchdog
+streamlit
+sqlglot
+docker
+requests
+google-genai
+groq
+pytest
