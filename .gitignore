@@ -3,3 +3,5 @@ __pycache__/
 .venv/
 data/incoming_csv/*
 !data/incoming_csv/.gitkeep
+data/raw/
+data/clean/
