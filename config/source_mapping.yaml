@@ -1,0 +1,48 @@
+# Source-to-target mapping for the Auto ETL agent.
+# Each entry defines how a source object is loaded into the warehouse.
+
+mappings:
+  - source_type: hr_postgres
+    source_name: applications
+    target_table: core.applications
+    key_columns: [app_id]
+    load_mode: upsert
+    notes: "HR system applications; app_id is assigned by the HR system (not generated)."
+
+  - source_type: hr_postgres
+    source_name: employees
+    target_table: it.employees
+    key_columns: [employee_id]
+    load_mode: upsert
+    notes: "Source columns: emp_id, login, display_name, work_email, mobile, job_title, hired_on (text, mixed date formats)."
+
+  - source_type: hr_postgres
+    source_name: assignments
+    target_table: it.assignments
+    key_columns: [employee_id, app_id]
+    load_mode: upsert
+    notes: "Source columns: emp_id, app_id, role_on_app, pct_time."
+
+  - source_type: csv
+    file_pattern: "app_performance_*.csv"
+    target_table: sales.app_performance
+    key_columns: [app_id]
+    load_mode: upsert
+    notes: >-
+      Raw Google Play columns; app_id must be looked up from core.applications by
+      app name (case-insensitive); unmatched names go to audit.quarantine; values
+      like "10,000+", "$4.99", "19M", "Varies with device" need cleaning.
+
+  - source_type: csv
+    file_pattern: "app_feedback_*.csv"
+    target_table: sales.app_feedback
+    key_columns: [app_id, comment]
+    load_mode: insert_ignore
+    notes: "Lookup app_id by app name; duplicates are skipped via the unique index."
+
+load_order:
+  - core.applications
+  - it.employees
+  - it.assignments
+  - sales.app_performance
+  - sales.app_feedback
