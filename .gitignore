@@ -4,4 +4,4 @@ __pycache__/
 data/incoming_csv/*
 !data/incoming_csv/.gitkeep
 data/raw/
-data/clean/data/cache/
+data/clean/
