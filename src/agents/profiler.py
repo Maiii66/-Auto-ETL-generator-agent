@@ -531,33 +531,6 @@ def _mark_failed(run_id: int, error: Exception) -> None:
         )
 
 
-def _mark_needs_help(run_id: int, notification_id: int, object_name: str) -> None:
-    engine = get_warehouse_engine()
-    error_payload = {"reason": f"No mapping in config/source_mapping.yaml for {object_name}"}
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                """
-                UPDATE audit.runs
-                SET status = 'needs_help',
-                    error_log = CAST(:error_log AS jsonb)
-                WHERE id = :run_id
-                """
-            ),
-            {"run_id": run_id, "error_log": json.dumps(error_payload, ensure_ascii=False)},
-        )
-        conn.execute(
-            text(
-                """
-                UPDATE audit.notifications
-                SET status = 'needs_help'
-                WHERE id = :notification_id
-                """
-            ),
-            {"notification_id": notification_id},
-        )
-
-
 def _print_summary(result: dict[str, Any]) -> None:
     notification = result.get("notification", {})
     profile = result.get("profile", {})
@@ -637,12 +610,6 @@ def run_profiler(run_id: int) -> dict[str, Any]:
         previous_profile = _get_previous_profile(str(notification["object_name"]), run_id)
         drift = detect_drift(profile, previous_profile)
         mapping_entry = find_mapping_entry(notification)
-        if mapping_entry is None:
-            object_name = str(notification.get("object_name") or "")
-            _mark_needs_help(run_id, int(run["notification_id"]), object_name)
-            print(f"NEEDS HELP: No mapping in config/source_mapping.yaml for '{object_name}' (run_id={run_id}).")
-            print("Set audit.runs.status='needs_help', audit.notifications.status='needs_help', and stored reason in audit.runs.error_log.")
-            raise SystemExit(0)
         target_info = get_target_info(mapping_entry["target_table"]) if mapping_entry and mapping_entry.get("target_table") else None
         proposal = propose_mapping(profile, target_info, mapping_entry)
 
