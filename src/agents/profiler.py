@@ -531,6 +531,33 @@ def _mark_failed(run_id: int, error: Exception) -> None:
         )
 
 
+def _mark_needs_help_unmapped(run_id: int, notification_id: int, object_name: str) -> None:
+    engine = get_warehouse_engine()
+    error_payload = {"reason": f"No mapping in config/source_mapping.yaml for {object_name}"}
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                UPDATE audit.runs
+                SET status = 'needs_help',
+                    error_log = CAST(:error_log AS jsonb)
+                WHERE id = :run_id
+                """
+            ),
+            {"run_id": run_id, "error_log": json.dumps(error_payload, ensure_ascii=False)},
+        )
+        conn.execute(
+            text(
+                """
+                UPDATE audit.notifications
+                SET status = 'needs_help'
+                WHERE id = :notification_id
+                """
+            ),
+            {"notification_id": notification_id},
+        )
+
+
 def _print_summary(result: dict[str, Any]) -> None:
     notification = result.get("notification", {})
     profile = result.get("profile", {})
@@ -610,7 +637,24 @@ def run_profiler(run_id: int) -> dict[str, Any]:
         previous_profile = _get_previous_profile(str(notification["object_name"]), run_id)
         drift = detect_drift(profile, previous_profile)
         mapping_entry = find_mapping_entry(notification)
-        target_info = get_target_info(mapping_entry["target_table"]) if mapping_entry and mapping_entry.get("target_table") else None
+        if mapping_entry is None:
+            object_name = str(notification.get("object_name") or "")
+            _mark_needs_help_unmapped(run_id, int(run["notification_id"]), object_name)
+            print(f"Needs help: no mapping in config/source_mapping.yaml for {object_name}")
+            return {
+                "run_id": run_id,
+                "notification": notification,
+                "profile": profile,
+                "drift": drift,
+                "mapping_entry": None,
+                "target_info": None,
+                "proposal": None,
+                "run_status": "needs_help",
+                "notification_status": "needs_help",
+                "error_log": {"reason": f"No mapping in config/source_mapping.yaml for {object_name}"},
+            }
+
+        target_info = get_target_info(mapping_entry["target_table"]) if mapping_entry.get("target_table") else None
         proposal = propose_mapping(profile, target_info, mapping_entry)
 
         result = {
@@ -642,6 +686,10 @@ def main(argv: list[str] | None = None) -> int:
 
     run_id = _select_run_id(args.run_id)
     result = run_profiler(run_id)
+    if result.get("run_status") == "needs_help":
+        object_name = (result.get("notification") or {}).get("object_name")
+        print(f"Run {run_id} set to needs_help: no mapping in config/source_mapping.yaml for {object_name}")
+        return 0
     _print_summary(result)
     print(f"Saved: audit.runs.profile (run_id={run_id}, status=profiled, notification=processing)")
     return 0
