@@ -5,3 +5,8 @@ data/incoming_csv/*
 !data/incoming_csv/.gitkeep
 data/raw/
 data/clean/
+data/cache/
+data/sandbox_runs/
+.vscode/
+.idea/
+scripts/
