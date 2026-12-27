@@ -7,6 +7,7 @@ import threading
 import time
 
 from src.config import INCOMING_DIR
+from src.heartbeat import beat
 from src.watcher.csv_watcher import start_csv_watcher
 from src.watcher.pg_watcher import DEFAULT_INTERVAL_SECONDS, DEFAULT_TABLES, run_pg_watcher
 
@@ -41,8 +42,13 @@ def main() -> None:
     pg_thread.start()
 
     print("Watchers running. Press Ctrl+C to stop.")
+    last_beat = 0.0
     try:
         while not stop_event.is_set():
+            now = time.monotonic()
+            if now - last_beat > 3:
+                beat("watcher")
+                last_beat = now
             time.sleep(0.5)
     except KeyboardInterrupt:
         stop_event.set()

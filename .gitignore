@@ -10,3 +10,4 @@ data/sandbox_runs/
 .vscode/
 .idea/
 scripts/
+data/heartbeat_*.txt
