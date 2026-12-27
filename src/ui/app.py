@@ -14,10 +14,19 @@ if str(PROJECT_ROOT) not in sys.path:
 import streamlit as st
 
 from src.ui.db import count_new, dismiss, list_notifications, start_processing
+from src.ui.sources_page import render_sources_page
+from src.ui.pipeline_pages import (
+    awaiting_count,
+    inject_extra_css,
+    render_health,
+    render_processing_page,
+    render_reports_page,
+)
 from src.ui.styles import inject_css, status_badge_html, tag_html
 
 st.set_page_config(layout="wide", page_title="Auto ETL Agent")
 inject_css()
+inject_extra_css()
 
 if "approver_name" not in st.session_state:
     st.session_state["approver_name"] = ""
@@ -216,20 +225,31 @@ def render_placeholder_page(name: str, phase: str, description: str) -> None:
 
 
 # Sidebar
-new_count = 0
 try:
     new_count = count_new()
 except Exception:
     new_count = 0
+try:
+    awaiting = awaiting_count()
+except Exception:
+    awaiting = 0
 
-inbox_label = f"Inbox ({new_count})" if new_count > 0 else "Inbox"
+PAGES = {
+    "Inbox": f"Inbox ({new_count})" if new_count else "Inbox",
+    "Sources": "Sources",
+    "Processing": "Processing",
+    "Reports": f"Reports ({awaiting})" if awaiting else "Reports",
+    "Ask data": "Ask data",
+}
 
 with st.sidebar:
     st.markdown('<div class="brand-title">Auto ETL Agent</div>', unsafe_allow_html=True)
     st.caption("Human-in-the-loop data loading")
     page = st.radio(
         "Navigation",
-        options=[inbox_label, "Processing", "Reports", "Ask data"],
+        options=list(PAGES),
+        format_func=lambda p: PAGES[p],
+        key="nav_page",
         label_visibility="collapsed",
     )
     st.divider()
@@ -238,24 +258,21 @@ with st.sidebar:
         key="approver_name",
         placeholder="Enter your name",
     )
+    st.caption("Keep these running: watcher, worker (python -m src.worker), Docker.")
 
 approver = (st.session_state.get("approver_name") or "").strip()
 
-if page == inbox_label:
+render_health()
+
+if page == "Inbox":
     render_inbox_page(approver)
+elif page == "Sources":
+    render_sources_page()
 elif page == "Processing":
-    render_placeholder_page(
-        "Processing",
-        "Phase 5 (Processing view)",
-        "This page will show active and recent ETL runs, step progress, and logs.",
-    )
+    render_processing_page()
 elif page == "Reports":
-    render_placeholder_page(
-        "Reports",
-        "Phase 5 (Reports view)",
-        "This page will show load reports, QA outcomes, and run history.",
-    )
-elif page == "Ask data":
+    render_reports_page(approver)
+else:
     render_placeholder_page(
         "Ask data",
         "Phase 6 (Query Agent)",

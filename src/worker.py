@@ -4,14 +4,22 @@ Run with: python -m src.worker
 """
 from __future__ import annotations
 
+import threading
 import time
 
 from sqlalchemy import text
 
 from src.config import get_warehouse_engine
+from src.heartbeat import beat
 from src.pipeline import mark_failed, run_pipeline
 
 POLL_SECONDS = 5
+
+
+def _beat_loop() -> None:
+    while True:
+        beat("worker")
+        time.sleep(3)
 
 
 def claim_next_run() -> int | None:
@@ -32,6 +40,7 @@ def claim_next_run() -> int | None:
 
 
 def main() -> None:
+    threading.Thread(target=_beat_loop, daemon=True).start()
     print(f"Worker started. Polling every {POLL_SECONDS}s for runs with status 'started'. Ctrl+C to stop.")
     try:
         while True:
