@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
-import hashlib
 import html
-import io
 import os
 import re
 import time
@@ -12,11 +10,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import streamlit as st
 from sqlalchemy import text
 
 from src.config import INCOMING_DIR, get_source_engine, get_warehouse_engine
+from src.filetypes import fingerprint_bytes, fingerprint_file, match_name, read_table
 from src.heartbeat import age
 from src.watcher.csv_watcher import _load_csv_mappings, process_csv_file
 from src.watcher.pg_watcher import DEFAULT_TABLES, poll_once
@@ -181,27 +179,17 @@ def render_connections() -> None:
     with watcher_col:
         _connection_card(
             "Watcher",
-            check_process("watcher", "python -m src.watcher.run_watchers", "CSV and Postgres watchers"),
+            check_process("watcher", "python -m src.watcher.run_watchers", "CSV, Excel, and Postgres watchers"),
         )
 
 
 def _target_table(filename: str, mappings: list[dict[str, Any]]) -> str | None:
+    mapped_name = match_name(filename)
     for mapping in mappings:
         pattern = mapping.get("file_pattern")
-        if pattern and fnmatch.fnmatch(filename, str(pattern)) and mapping.get("target_table"):
+        if pattern and fnmatch.fnmatch(mapped_name, str(pattern)) and mapping.get("target_table"):
             return str(mapping["target_table"])
     return None
-
-
-def _read_csv_bytes(data: bytes) -> pd.DataFrame:
-    last_exc: Exception | None = None
-    for encoding in ("utf-8", "latin-1"):
-        try:
-            return pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False, encoding=encoding)
-        except UnicodeDecodeError as exc:
-            last_exc = exc
-    assert last_exc is not None
-    raise last_exc
 
 
 def _lookup_notification(fingerprint: str) -> dict[str, Any] | None:
@@ -220,19 +208,23 @@ def _lookup_notification(fingerprint: str) -> dict[str, Any] | None:
 def _sanitize_filename(name: str) -> str:
     base = os.path.basename(str(name).replace("\\", "/"))
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base)
-    stem = Path(cleaned).stem.lstrip(".") or "upload"
-    return f"{stem}.csv"
+    candidate = Path(cleaned)
+    extension = candidate.suffix.lower()
+    if extension not in {".csv", ".xlsx"}:
+        extension = ".csv"
+    stem = candidate.stem.lstrip(".") or "upload"
+    return f"{stem}{extension}"
 
 
 def _different_content(path: Path, fingerprint: str) -> bool:
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest() != fingerprint
+        return fingerprint_file(path) != fingerprint
     except OSError:
         return True
 
 
 def save_and_register(name: str, data: bytes) -> dict[str, Any]:
-    fingerprint = hashlib.sha256(data).hexdigest()
+    fingerprint = fingerprint_bytes(data)
     existing = _lookup_notification(fingerprint)
     if existing is not None:
         return {
@@ -248,10 +240,11 @@ def save_and_register(name: str, data: bytes) -> dict[str, Any]:
     target = INCOMING_DIR / safe_name
     if target.exists() and _different_content(target, fingerprint):
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        target = INCOMING_DIR / f"{stem}_{stamp}.csv"
+        extension = Path(safe_name).suffix
+        target = INCOMING_DIR / f"{stem}_{stamp}{extension}"
         counter = 1
         while target.exists() and _different_content(target, fingerprint):
-            target = INCOMING_DIR / f"{stem}_{stamp}_{counter}.csv"
+            target = INCOMING_DIR / f"{stem}_{stamp}_{counter}{extension}"
             counter += 1
     target.write_bytes(data)
     process_csv_file(target)
@@ -271,8 +264,8 @@ def _render_upload_tab() -> None:
         st.session_state["upload_nonce"] = 0
     nonce = int(st.session_state["upload_nonce"])
     files = st.file_uploader(
-        "Choose CSV files",
-        type=["csv"],
+        "Choose CSV or Excel files",
+        type=["csv", "xlsx"],
         accept_multiple_files=True,
         key=f"sources_upload_{nonce}",
     )
@@ -285,7 +278,7 @@ def _render_upload_tab() -> None:
         target_table = _target_table(name, mappings)
         with st.expander(name):
             try:
-                df = _read_csv_bytes(data)
+                df = read_table(data, name=name)
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Could not read {name}: {_short_error(exc)}")
                 continue
@@ -296,7 +289,7 @@ def _render_upload_tab() -> None:
             if target_table is None:
                 st.warning(
                     "No mapping: this file will reach the Inbox but stop with Needs help. "
-                    "Rename it like app_performance_N.csv or app_feedback_N.csv, "
+                    "Rename it like app_performance_N.csv/.xlsx or app_feedback_N.csv/.xlsx, "
                     "or add a mapping to config/source_mapping.yaml."
                 )
             st.dataframe(df.head(5), width="stretch")
@@ -394,7 +387,7 @@ def _render_postgres_tab() -> None:
 
 def render_sources_page() -> None:
     st.title("Sources")
-    st.caption("Upload CSV files, check live connections, and poll the HR Postgres source.")
+    st.caption("Upload CSV or Excel files, check live connections, and poll the HR Postgres source.")
     flash = st.session_state.pop("sources_flash", []) or []
     for kind, message in flash:
         if kind == "success":
@@ -406,7 +399,7 @@ def render_sources_page() -> None:
     st.subheader("Connections")
     render_connections()
     st.subheader("Add data")
-    upload_tab, postgres_tab = st.tabs(["Upload CSV files", "Postgres source"])
+    upload_tab, postgres_tab = st.tabs(["Upload files", "Postgres source"])
     with upload_tab:
         _render_upload_tab()
     with postgres_tab:

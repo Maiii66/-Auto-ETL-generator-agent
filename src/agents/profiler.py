@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import re
 from decimal import Decimal
@@ -12,6 +13,7 @@ import yaml
 from sqlalchemy import text
 
 from src.config import INCOMING_DIR, MAPPING_FILE, get_source_engine, get_warehouse_engine
+from src.filetypes import match_name, read_table
 from src.llm import call_llm_json
 
 
@@ -21,19 +23,11 @@ def load_source_dataframe(notification: dict[str, Any]) -> pd.DataFrame:
     if not object_name:
         raise ValueError("Notification is missing object_name.")
 
-    if source_type == "csv":
+    if source_type in {"csv", "excel"}:
         path = INCOMING_DIR / object_name
         if not path.exists():
-            raise FileNotFoundError(f"CSV file not found: {path}")
-        last_exc: Exception | None = None
-        for encoding in ("utf-8", "latin-1"):
-            try:
-                df = pd.read_csv(path, dtype=str, encoding=encoding, keep_default_na=False)
-                return df.astype(str)
-            except UnicodeDecodeError as exc:
-                last_exc = exc
-        assert last_exc is not None
-        raise last_exc
+            raise FileNotFoundError(f"Source file not found: {path}")
+        return read_table(path)
 
     if source_type == "postgres":
         engine = get_source_engine()
@@ -270,14 +264,13 @@ def find_mapping_entry(notification: dict[str, Any]) -> dict[str, Any] | None:
     source_name = str(notification.get("source_name") or "")
     object_name = str(notification.get("object_name") or "")
 
-    if source_type == "csv":
-        import fnmatch
-
+    if source_type in {"csv", "excel"}:
+        mapped_name = match_name(object_name)
         for m in mappings:
-            if not isinstance(m, dict) or m.get("source_type") != "csv":
+            if not isinstance(m, dict) or m.get("source_type") not in {"csv", "excel"}:
                 continue
             pattern = m.get("file_pattern")
-            if pattern and fnmatch.fnmatch(object_name, str(pattern)):
+            if pattern and fnmatch.fnmatch(mapped_name, str(pattern)):
                 return m
         return None
 

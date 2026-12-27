@@ -347,7 +347,7 @@ def explain(run: dict[str, Any]) -> tuple[str, str, list[str]]:
     if "docker" in low or "etl-sandbox" in low:
         hints.append(r"Build the sandbox image: docker build -t etl-sandbox docker\sandbox")
     if "foreign key" in low:
-        hints.append("Load parent tables first: applications, employees, assignments, then the CSV files.")
+        hints.append("Load parent tables first: applications, employees, assignments, then the file sources.")
     if "no mapping" in low or (status == "needs_help" and err.get("reason")):
         hints.append("Add the source to config/source_mapping.yaml.")
     if "on conflict" in low or "duplicate key" in low:

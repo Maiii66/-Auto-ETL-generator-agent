@@ -13,7 +13,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import streamlit as st
 
+from src.ui.ask_page import render_ask_page
 from src.ui.db import count_new, dismiss, list_notifications, start_processing
+from src.ui.ask_page import render_ask_page
 from src.ui.sources_page import render_sources_page
 from src.ui.pipeline_pages import (
     awaiting_count,
@@ -272,9 +274,5 @@ elif page == "Processing":
     render_processing_page()
 elif page == "Reports":
     render_reports_page(approver)
-else:
-    render_placeholder_page(
-        "Ask data",
-        "Phase 6 (Query Agent)",
-        "This page will let you ask questions in plain language and see safe, read-only answers.",
-    )
+elif page == "Ask data":
+    render_ask_page()

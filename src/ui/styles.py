@@ -18,6 +18,7 @@ _STATUS_STYLES: dict[str, tuple[str, str]] = {
 
 _SOURCE_STYLES: dict[str, tuple[str, str, str]] = {
     "csv": ("#DCFCE7", "#14532D", "CSV"),
+    "excel": ("#FFEDD5", "#7C2D12", "Excel"),
     "postgres": ("#E0E7FF", "#1E3A8A", "Postgres"),
 }
 
