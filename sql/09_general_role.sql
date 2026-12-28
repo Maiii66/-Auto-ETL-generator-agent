@@ -1,6 +1,8 @@
 -- General department: read-only role that sees both departments' business data
 -- but never raw personal data (it.employees) and never audit or staging.
-SELECT format('CREATE ROLE general_reader LOGIN PASSWORD %L', :'pw')
+\getenv general_reader_pw GENERAL_READER_PASSWORD
+
+SELECT format('CREATE ROLE general_reader LOGIN PASSWORD %L', :'general_reader_pw')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'general_reader')
 \gexec
 

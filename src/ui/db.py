@@ -9,31 +9,89 @@ from sqlalchemy import text
 from src.config import get_warehouse_engine
 
 
+@st.cache_data(ttl=30)
+def _audit_schema() -> dict[str, tuple[str, ...]]:
+    engine = get_warehouse_engine()
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT table_name, column_name
+                    FROM information_schema.columns
+                    WHERE table_schema = 'audit'
+                      AND table_name IN ('notifications', 'connected_sources', 'query_log')
+                    ORDER BY table_name, ordinal_position
+                    """
+                )
+            ).all()
+        columns: dict[str, list[str]] = {}
+        for table_name, column_name in rows:
+            columns.setdefault(str(table_name), []).append(str(column_name))
+        return {name: tuple(values) for name, values in columns.items()}
+    finally:
+        engine.dispose()
+
+
+def notification_schema_warnings() -> list[str]:
+    schema = _audit_schema()
+    notifications = set(schema.get("notifications", ()))
+    warnings = []
+    if "target_override" not in notifications or "suggested_target" not in notifications:
+        warnings.append(
+            "Unrecognized-data target selection requires applying sql/13_unrecognized_targets.sql."
+        )
+    if "connected_sources" not in schema:
+        warnings.append(
+            "Connected Excel workbook registration requires applying sql/12_connected_excel.sql."
+        )
+    return warnings
+
+
+def query_log_columns() -> tuple[str, ...]:
+    return _audit_schema().get("query_log", ())
+
+
+def query_log_schema_warnings() -> list[str]:
+    columns = set(query_log_columns())
+    if not columns:
+        return ["The audit.query_log table is missing; apply the warehouse audit migrations."]
+    required = {"ok", "error", "duration_ms", "attempts"}
+    if not required.issubset(columns):
+        return [
+            "Query outcome, error, duration, and retry details require applying "
+            "sql/07_query_log.sql."
+        ]
+    return []
+
+
 @st.cache_data(ttl=4)
 def list_notifications() -> list[dict[str, Any]]:
     engine = get_warehouse_engine()
-    sql = text(
-        """
-        SELECT
-            id,
-            source_type,
-            source_name,
-            object_name,
-            fingerprint,
-            row_count,
-            columns,
-            details,
-            target_override,
-            suggested_target,
-            status,
-            received_at,
-            started_at
-        FROM audit.notifications
-        ORDER BY received_at DESC, id DESC
-        """
-    )
-    with engine.connect() as conn:
-        rows = conn.execute(sql).mappings().all()
+    try:
+        available = set(_audit_schema().get("notifications", ()))
+        selected = [
+            "id",
+            "source_type",
+            "source_name",
+            "object_name",
+            "fingerprint",
+            "row_count",
+            "columns",
+            "status",
+            "received_at",
+            "started_at",
+        ]
+        optional = ["details", "target_override", "suggested_target"]
+        selected.extend(column for column in optional if column in available)
+        sql = text(
+            f"SELECT {', '.join(selected)} "
+            "FROM audit.notifications ORDER BY received_at DESC, id DESC"
+        )
+        with engine.connect() as conn:
+            rows = conn.execute(sql).mappings().all()
+    finally:
+        engine.dispose()
     out = []
     for row in rows:
         item = dict(row)

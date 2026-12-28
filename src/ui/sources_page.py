@@ -16,6 +16,7 @@ from sqlalchemy import text
 from src.config import INCOMING_DIR, get_source_engine, get_warehouse_engine
 from src.filetypes import fingerprint_bytes, fingerprint_file, match_name, read_table
 from src.heartbeat import age
+from src.ui.db import notification_schema_warnings
 from src.watcher.csv_watcher import _load_csv_mappings, process_csv_file
 from src.watcher.pg_watcher import DEFAULT_TABLES, poll_once
 from src.filetypes import list_sheets
@@ -179,20 +180,28 @@ def _connection_card(title: str, result: dict[str, Any]) -> None:
 
 @st.fragment(run_every="6s")
 def render_connections() -> None:
-    _connection_card("Source Postgres (HR system)", check_source_db())
-    _connection_card("Warehouse Postgres", check_warehouse())
-    _connection_card("Sandbox for AI-written code (Docker)", check_sandbox())
-    worker_col, watcher_col = st.columns(2)
-    with worker_col:
-        _connection_card(
+    services = [
+        ("Source Postgres (HR system)", check_source_db()),
+        ("Warehouse Postgres", check_warehouse()),
+        ("Sandbox for AI-written code (Docker)", check_sandbox()),
+        (
             "Worker",
             check_process("worker", "python -m src.worker", "Background pipeline worker"),
-        )
-    with watcher_col:
-        _connection_card(
+        ),
+        (
             "Watcher",
-            check_process("watcher", "python -m src.watcher.run_watchers", "CSV, Excel, and Postgres watchers"),
-        )
+            check_process(
+                "watcher",
+                "python -m src.watcher.run_watchers",
+                "CSV, Excel, and Postgres watchers",
+            ),
+        ),
+    ]
+    for offset in range(0, len(services), 3):
+        columns = st.columns(3)
+        for column, (title, result) in zip(columns, services[offset : offset + 3]):
+            with column:
+                _connection_card(title, result)
 
 
 def _target_table(filename: str, mappings: list[dict[str, Any]]) -> str | None:
@@ -488,8 +497,13 @@ def _render_excel_connections_tab() -> None:
 
 
 def render_sources_page() -> None:
-    st.title("Sources")
+    st.title("Data Sources")
     st.caption("Upload CSV or Excel files, check live connections, and poll the HR Postgres source.")
+    try:
+        for warning in notification_schema_warnings():
+            st.warning(warning)
+    except Exception as exc:
+        st.error(f"Could not verify source registration schema: {type(exc).__name__}: {exc}")
     flash = st.session_state.pop("sources_flash", []) or []
     for kind, message in flash:
         if kind == "success":

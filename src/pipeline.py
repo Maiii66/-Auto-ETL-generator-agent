@@ -19,6 +19,8 @@ from src.config import ROOT, get_warehouse_engine
 from src.sandbox.guard import check_code
 from src.sandbox.runner import run_in_sandbox
 
+MAX_SELF_HEALING_ATTEMPTS = 3
+
 
 # ---------------------------------------------------------------- db helpers (audit.* only)
 def _db_update_run(
@@ -106,7 +108,15 @@ def _feedback_qa(report: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------- main entry
-def run_pipeline(run_id: int, max_attempts: int = 3) -> dict[str, Any]:
+def run_pipeline(
+    run_id: int,
+    max_attempts: int = MAX_SELF_HEALING_ATTEMPTS,
+) -> dict[str, Any]:
+    if not 1 <= max_attempts <= MAX_SELF_HEALING_ATTEMPTS:
+        raise ValueError(
+            f"max_attempts must be between 1 and {MAX_SELF_HEALING_ATTEMPTS}."
+        )
+
     run = _load_run_full(run_id)
     if not run:
         raise RuntimeError(f"Run not found: {run_id}")
@@ -248,7 +258,12 @@ def _newest_started_run() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the profile -> code -> sandbox -> QA healing loop.")
     parser.add_argument("--run-id", type=int, default=None)
-    parser.add_argument("--max-attempts", type=int, default=3)
+    parser.add_argument(
+        "--max-attempts",
+        type=int,
+        choices=range(1, MAX_SELF_HEALING_ATTEMPTS + 1),
+        default=MAX_SELF_HEALING_ATTEMPTS,
+    )
     args = parser.parse_args(argv)
     run_id = args.run_id if args.run_id is not None else _newest_started_run()
     result = run_pipeline(run_id, max_attempts=args.max_attempts)

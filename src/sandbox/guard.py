@@ -95,15 +95,6 @@ def check_code(source: str) -> list[str]:
                         violations.append(
                             f"Forbidden dynamic attribute name in {func.id}() (line {node.lineno})"
                         )
-            # also catch any call where a dynamically constructed string is passed as an attribute-name-like arg
-            # to unknown callables via formatted/concatenated strings is risky; flag obvious dynamic name construction
-            for arg in node.args:
-                if isinstance(arg, (ast.JoinedStr, ast.BinOp)):
-                    # only flag when it looks like attribute-name construction in sensitive contexts
-                    if isinstance(func, ast.Name) and func.id in {"getattr", "hasattr", "setattr", "delattr", "type", "dir"}:
-                        pass  # already handled above / forbidden by name
-            # generic: disallow constructing names via eval-like indirection is already covered by forbidden names
-
         if isinstance(node, ast.Subscript):
             sl = node.slice
             # forbid subscripts that build attribute names dynamically (e.g. obj["__cla" + "ss__"], obj[f"{x}"])
@@ -113,11 +104,7 @@ def check_code(source: str) -> list[str]:
             if isinstance(sl, ast.Constant) and isinstance(sl.value, str) and sl.value.startswith("__"):
                 violations.append(f"Forbidden dunder subscript key: {sl.value!r} (line {node.lineno})")
 
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.name == "transform" and any(isinstance(p, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)) for p in [None]):
-                pass
-            # collect top-level only
-        # detect top-level transform defs
+    # Detect only top-level transform definitions.
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "transform":
             transform_funcs.append(node)

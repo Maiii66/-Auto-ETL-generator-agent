@@ -5,6 +5,10 @@ Branch: feature/query-agent
 Last commit: `0030f78 Add general_reader role`  
 Audit scope: repository implementation, tracked files, and read-only static checks.
 
+> Historical audit snapshot. Its estimates, findings, and backlog describe the repository at the
+> time of that review and may not reflect later implementation work. Use the current README and
+> source tree for release/setup guidance; the report is retained as an audit trail.
+
 ## 0. Header and Method
 
 The audit was read-only. The only commands run were:
