@@ -26,7 +26,8 @@ def _load_run(conn, run_id: int) -> dict[str, Any] | None:
         text(
             """
             SELECT r.id AS run_id, r.notification_id, r.status, r.qa_report, r.error_log,
-                   n.source_type, n.source_name, n.object_name, n.status AS notification_status
+                   n.source_type, n.source_name, n.object_name, n.details,
+                   n.status AS notification_status
             FROM audit.runs r
             JOIN audit.notifications n ON n.id = r.notification_id
             WHERE r.id = :run_id
@@ -236,11 +237,18 @@ def load_run(run_id: int, approver: str) -> dict[str, Any]:
                 text(
                     """
                     UPDATE audit.runs
-                    SET status = 'loaded', finished_at = now()
+                    SET status = 'loaded',
+                        rows_loaded = :rows_loaded,
+                        quarantined = :quarantined,
+                        finished_at = now()
                     WHERE id = :run_id
                     """
                 ),
-                {"run_id": run_id},
+                {
+                    "run_id": run_id,
+                    "rows_loaded": rows_loaded,
+                    "quarantined": quarantined,
+                },
             )
             conn.execute(
                 text("UPDATE audit.notifications SET status = 'loaded' WHERE id = :id"),

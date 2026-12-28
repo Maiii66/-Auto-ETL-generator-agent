@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import re
 from decimal import Decimal
@@ -12,6 +13,7 @@ import yaml
 from sqlalchemy import text
 
 from src.config import INCOMING_DIR, MAPPING_FILE, get_source_engine, get_warehouse_engine
+from src.filetypes import match_name, read_table
 from src.llm import call_llm_json
 
 
@@ -21,21 +23,34 @@ def load_source_dataframe(notification: dict[str, Any]) -> pd.DataFrame:
     if not object_name:
         raise ValueError("Notification is missing object_name.")
 
-    if source_type == "csv":
+    if source_type in {"csv", "excel"}:
+        details = notification.get("details") or {}
+        snapshot_path = details.get("snapshot_path") if isinstance(details, dict) else None
+        version_file = details.get("version_file") if isinstance(details, dict) else None
+        sheet = details.get("sheet") if isinstance(details, dict) else None
+        if version_file:
+            path = Path(str(version_file))
+            if not path.exists():
+                raise FileNotFoundError(f"Connected Excel version not found: {path}")
+            return read_table(path, name=object_name, sheet=sheet)
+        if snapshot_path:
+            path = Path(str(snapshot_path))
+            if not path.exists():
+                raise FileNotFoundError(f"Snapshot not found: {path}")
+            return read_table(path, name=object_name)
         path = INCOMING_DIR / object_name
         if not path.exists():
-            raise FileNotFoundError(f"CSV file not found: {path}")
-        last_exc: Exception | None = None
-        for encoding in ("utf-8", "latin-1"):
-            try:
-                df = pd.read_csv(path, dtype=str, encoding=encoding, keep_default_na=False)
-                return df.astype(str)
-            except UnicodeDecodeError as exc:
-                last_exc = exc
-        assert last_exc is not None
-        raise last_exc
+            raise FileNotFoundError(f"Source file not found and no snapshot exists: {path}")
+        return read_table(path)
 
     if source_type == "postgres":
+        details = notification.get("details") or {}
+        snapshot_path = details.get("snapshot_path") if isinstance(details, dict) else None
+        if snapshot_path:
+            path = Path(str(snapshot_path))
+            if not path.exists():
+                raise FileNotFoundError(f"Snapshot not found: {path}")
+            return read_table(path, name=f"{object_name}.csv")
         engine = get_source_engine()
         query = text(f'SELECT * FROM public."{object_name}"')
         with engine.connect() as conn:
@@ -266,18 +281,52 @@ def find_mapping_entry(notification: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(mappings, list):
         return None
 
+    target_override = notification.get("target_override")
+    if target_override:
+        allowed = {str(m.get("target_table")) for m in mappings if isinstance(m, dict)}
+        if str(target_override) in allowed:
+            base = next(
+                (
+                    dict(m)
+                    for m in mappings
+                    if isinstance(m, dict) and m.get("target_table")
+                ),
+                None,
+            )
+            if base:
+                base["target_table"] = str(target_override)
+                base["source_type"] = str(notification.get("source_type") or "csv")
+                return base
+
+    details = notification.get("details") or {}
+    target_override = details.get("target_table") if isinstance(details, dict) else None
+    if target_override:
+        allowed = {str(m.get("target_table")) for m in mappings if isinstance(m, dict)}
+        if str(target_override) in allowed:
+            base = next(
+                (
+                    dict(m)
+                    for m in mappings
+                    if isinstance(m, dict) and m.get("target_table")
+                ),
+                None,
+            )
+            if base:
+                base["target_table"] = str(target_override)
+                base["source_type"] = str(notification.get("source_type") or "excel")
+                return base
+
     source_type = str(notification.get("source_type") or "")
     source_name = str(notification.get("source_name") or "")
     object_name = str(notification.get("object_name") or "")
 
-    if source_type == "csv":
-        import fnmatch
-
+    if source_type in {"csv", "excel"}:
+        mapped_name = match_name(object_name)
         for m in mappings:
-            if not isinstance(m, dict) or m.get("source_type") != "csv":
+            if not isinstance(m, dict) or m.get("source_type") not in {"csv", "excel"}:
                 continue
             pattern = m.get("file_pattern")
-            if pattern and fnmatch.fnmatch(object_name, str(pattern)):
+            if pattern and fnmatch.fnmatch(mapped_name, str(pattern)):
                 return m
         return None
 
@@ -451,7 +500,8 @@ def _load_run(run_id: int) -> dict[str, Any] | None:
     sql = text(
         """
         SELECT r.id AS run_id, r.notification_id, r.status, r.attempt_count,
-               n.source_type, n.source_name, n.object_name, n.row_count, n.columns, n.status AS notification_status
+               n.source_type, n.source_name, n.object_name, n.row_count, n.columns, n.details,
+               n.status AS notification_status
         FROM audit.runs r
         JOIN audit.notifications n ON n.id = r.notification_id
         WHERE r.id = :run_id
@@ -460,7 +510,19 @@ def _load_run(run_id: int) -> dict[str, Any] | None:
     engine = get_warehouse_engine()
     with engine.connect() as conn:
         row = conn.execute(sql, {"run_id": run_id}).mappings().first()
-    return dict(row) if row else None
+    if not row:
+        return None
+    result = dict(row)
+    details = result.get("details")
+    if isinstance(details, str):
+        try:
+            parsed = json.loads(details)
+            result["details"] = parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            result["details"] = {}
+    elif not isinstance(details, dict):
+        result["details"] = {}
+    return result
 
 
 def _select_run_id(explicit_run_id: int | None) -> int:
@@ -628,6 +690,7 @@ def run_profiler(run_id: int) -> dict[str, Any]:
         "object_name": run["object_name"],
         "row_count": run.get("row_count"),
         "columns": run.get("columns"),
+        "details": run.get("details") or {},
         "status": run.get("notification_status"),
     }
 

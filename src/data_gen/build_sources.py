@@ -14,7 +14,9 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 from faker import Faker
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+
+from src.config import get_source_admin_engine
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -237,12 +239,7 @@ def build_assignments(employees: pd.DataFrame, app_ids: list[int]) -> pd.DataFra
 
 
 def get_engine():
-    password = os.getenv("SOURCE_DB_PASSWORD")
-    if not password:
-        print("SOURCE_DB_PASSWORD is not set. Add it to .env (not printed) and retry.")
-        sys.exit(1)
-    url = f"postgresql+psycopg2://source_user:{password}@localhost:5433/source_db"
-    return create_engine(url, future=True)
+    return get_source_admin_engine()
 
 
 def main() -> None:

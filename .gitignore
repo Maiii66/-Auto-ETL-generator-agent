@@ -11,3 +11,9 @@ data/sandbox_runs/
 .idea/
 scripts/
 data/heartbeat_*.txt
+data/excel_snapshots/
+data/excel_versions/
+
+data/snapshots/
+
+data/snapshots/

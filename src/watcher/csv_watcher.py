@@ -1,22 +1,30 @@
-﻿"""CSV drop watcher: scans and watches data/incoming_csv for new CSV files."""
+﻿"""File drop watcher: scans and watches data/incoming_csv for supported files."""
 from __future__ import annotations
 
 import fnmatch
-import hashlib
 import time
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import yaml
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
 from src.config import INCOMING_DIR, MAPPING_FILE
+from src.filetypes import (
+    fingerprint_file,
+    is_supported,
+    is_temp_file,
+    match_name,
+    read_table,
+    snapshot_file,
+    source_type_for,
+)
 from src.watcher.notify import create_notification
 
 STABLE_SECONDS = 2.0
 POLL_INTERVAL = 0.5
+LOCK_TIMEOUT_SECONDS = 30.0
 
 
 def _load_csv_mappings() -> list[dict[str, Any]]:
@@ -26,13 +34,18 @@ def _load_csv_mappings() -> list[dict[str, Any]]:
     with MAPPING_FILE.open("r", encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
     mappings = data.get("mappings", [])
-    return [m for m in mappings if isinstance(m, dict) and m.get("source_type") == "csv"]
+    return [
+        m
+        for m in mappings
+        if isinstance(m, dict) and m.get("source_type") in {"csv", "excel"}
+    ]
 
 
 def _match_source_name(filename: str, mappings: list[dict[str, Any]]) -> str:
+    mapped_name = match_name(filename)
     for m in mappings:
         pattern = m.get("file_pattern")
-        if pattern and fnmatch.fnmatch(filename, pattern):
+        if pattern and fnmatch.fnmatch(mapped_name, str(pattern)):
             name = m.get("source_name") or m.get("target_table") or m.get("name")
             if name:
                 return str(name)
@@ -41,14 +54,32 @@ def _match_source_name(filename: str, mappings: list[dict[str, Any]]) -> str:
 
 
 def _wait_for_stable_size(path: Path, stable_seconds: float = STABLE_SECONDS) -> bool:
-    """Wait until file size is unchanged for stable_seconds. Returns False if file disappears."""
+    """Wait for an accessible, unchanged file. Returns False if it disappears or stays locked."""
     last_size = -1
     stable_since: float | None = None
+    lock_started: float | None = None
     while True:
         try:
             size = path.stat().st_size
+            with path.open("rb"):
+                pass
         except FileNotFoundError:
             return False
+        except PermissionError:
+            now = time.monotonic()
+            last_size = -1
+            stable_since = None
+            if lock_started is None:
+                lock_started = now
+            elif now - lock_started >= LOCK_TIMEOUT_SECONDS:
+                print(
+                    f"SKIPPED locked file: {path.name}. "
+                    "Close it in Excel, save, and try again."
+                )
+                return False
+            time.sleep(POLL_INTERVAL)
+            continue
+        lock_started = None
         now = time.monotonic()
         if size == last_size:
             if stable_since is None:
@@ -61,31 +92,12 @@ def _wait_for_stable_size(path: Path, stable_seconds: float = STABLE_SECONDS) ->
         time.sleep(POLL_INTERVAL)
 
 
-def _fingerprint_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _read_csv_with_fallback(path: Path) -> pd.DataFrame:
-    last_exc: Exception | None = None
-    for encoding in ("utf-8", "latin-1"):
-        try:
-            return pd.read_csv(path, dtype=str, encoding=encoding)
-        except UnicodeDecodeError as exc:
-            last_exc = exc
-    assert last_exc is not None
-    raise last_exc
-
-
 def process_csv_file(
     path: Path,
     mappings: list[dict[str, Any]] | None = None,
     seen: set[tuple[str, int, int]] | None = None,
 ) -> None:
-    if path.name == ".gitkeep" or path.suffix.lower() != ".csv":
+    if not is_supported(path):
         return
     if not path.exists() or not path.is_file():
         return
@@ -93,9 +105,14 @@ def process_csv_file(
     if mappings is None:
         mappings = _load_csv_mappings()
 
-    print(f"Detected CSV: {path.name} (waiting for stable size)")
+    source_type = source_type_for(path)
+    label = "Excel" if source_type == "excel" else "CSV"
+    print(f"Detected {label}: {path.name} (waiting for stable size)")
     if not _wait_for_stable_size(path):
-        print(f"SKIPPED missing file: {path.name}")
+        if path.exists():
+            print(f"SKIPPED file not ready: {path.name}")
+        else:
+            print(f"SKIPPED missing file: {path.name}")
         return
 
     try:
@@ -107,29 +124,36 @@ def process_csv_file(
     if seen is not None:
         if key in seen:
             return
-        seen.add(key)
 
     try:
-        fingerprint = _fingerprint_file(path)
-        df = _read_csv_with_fallback(path)
+        fingerprint = fingerprint_file(path)
+        df = read_table(path)
         row_count = len(df)
         columns = list(df.columns)
     except UnicodeDecodeError as exc:
         print(f"ERROR reading CSV {path.name}: unsupported encoding (tried utf-8, latin-1): {exc}")
         return
     except Exception as exc:
-        print(f"ERROR reading CSV {path.name}: {exc}")
+        print(f"ERROR reading {label} {path.name}: {exc}")
         return
 
     source_name = _match_source_name(path.name, mappings)
+    try:
+        snapshot_path = snapshot_file(path, fingerprint)
+    except Exception as exc:
+        print(f"ERROR snapshotting {label} {path.name}: {type(exc).__name__}: {exc}")
+        return
     create_notification(
-        source_type="csv",
+        source_type=source_type,
         source_name=source_name,
         object_name=path.name,
         fingerprint=fingerprint,
         row_count=row_count,
         columns=columns,
+        details={"snapshot_path": str(snapshot_path)},
     )
+    if seen is not None:
+        seen.add(key)
 
 
 class _CsvHandler(FileSystemEventHandler):
@@ -140,7 +164,7 @@ class _CsvHandler(FileSystemEventHandler):
 
     def _handle(self, src_path: str) -> None:
         path = Path(src_path)
-        if path.name == ".gitkeep" or path.suffix.lower() != ".csv":
+        if not is_supported(path) or is_temp_file(path.name):
             return
         process_csv_file(path, self._mappings, seen=self._seen)
 
@@ -164,13 +188,18 @@ def scan_existing(
     INCOMING_DIR.mkdir(parents=True, exist_ok=True)
     if mappings is None:
         mappings = _load_csv_mappings()
-    for path in sorted(INCOMING_DIR.glob("*.csv")):
-        if path.is_file():
-            process_csv_file(path, mappings, seen=seen)
+    paths = sorted(
+        path
+        for pattern in ("*.csv", "*.xlsx")
+        for path in INCOMING_DIR.glob(pattern)
+        if path.is_file() and is_supported(path)
+    )
+    for path in paths:
+        process_csv_file(path, mappings, seen=seen)
 
 
 def start_csv_watcher() -> Observer:
-    """Start watchdog observer for incoming CSVs. Caller owns observer lifecycle."""
+    """Start watchdog observer for incoming CSV and Excel files. Caller owns observer lifecycle."""
     INCOMING_DIR.mkdir(parents=True, exist_ok=True)
     mappings = _load_csv_mappings()
     seen: set[tuple[str, int, int]] = set()
@@ -179,5 +208,5 @@ def start_csv_watcher() -> Observer:
     observer = Observer()
     observer.schedule(handler, str(INCOMING_DIR), recursive=False)
     observer.start()
-    print(f"Watching for CSV files in: {INCOMING_DIR}")
+    print(f"Watching for CSV and Excel files in: {INCOMING_DIR}")
     return observer

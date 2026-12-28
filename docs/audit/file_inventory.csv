@@ -1,0 +1,61 @@
+path,purpose,status,notes
+src/__init__.py,Package marker,Complete,No implementation
+src/config.py,Environment and database engines,Partial,Hard-coded host/port and only IT/Sales reader roles
+src/filetypes.py,CSV/Excel reading and fingerprints,Partial,Excel is basic first-sheet reading; no workbook connector
+src/heartbeat.py,Watcher/worker heartbeat files,Partial,Coarse timestamp only
+src/llm.py,LLM provider fallback and cache,Partial,No timeout and cache retains provider responses
+src/pipeline.py,Healing pipeline orchestration,Broken,No immutable snapshot and crash recovery
+src/worker.py,Run claiming and polling,Partial,One worker loop; no stale-lease recovery
+src/agents/__init__.py,Package marker,Complete,No implementation
+src/agents/profiler.py,Profile source and map target,Partial,LLM sampling and live-path reload
+src/agents/coder.py,Standalone transform generation,Partial,Overlaps pipeline logic and stale status values
+src/agents/qa.py,Deterministic output checks,Partial,No pipeline end-to-end test coverage
+src/data_gen/build_sources.py,Build demo source database,Complete,Tracked script loads GitHub/Play Store data
+src/data_gen/make_csv_batches.py,Generate CSV batches,Partial,Requires source database
+src/db_utils/__init__.py,Placeholder package,Stub,No implementation
+src/loader/__init__.py,Package marker,Complete,No implementation
+src/loader/final_load.py,Transactional final warehouse load,Partial,Upsert/ignore implemented; no deletes and limited staging cleanup
+src/query/__init__.py,Package marker,Complete,No implementation
+src/query/agent.py,Department SQL generation/execution,Partial,IT/Sales only and retry is limited
+src/query/catalog.py,Build privilege-derived catalog,Complete,Uses SELECT privilege metadata
+src/query/evaluate.py,Run 24-question evaluation,Partial,No checked-in results
+src/query/validator.py,SQLGlot SELECT-only validation,Complete,No database execution tests
+src/sandbox/__init__.py,Package marker,Complete,No implementation
+src/sandbox/guard.py,AST code guard,Partial,Defensive but not a substitute for OS isolation
+src/sandbox/runner.py,Docker sandbox execution,Partial,Container cleanup is force-remove and image/build prerequisite
+src/ui/app.py,Streamlit navigation and Inbox,Partial,No UI authentication
+src/ui/ask_page.py,Ask-data page,Partial,IT/Sales only
+src/ui/db.py,Notification and approval DB helpers,Complete,Approval transactions are conditional
+src/ui/pipeline_pages.py,Health processing and reports UI,Partial,Duplicate/older report implementation overlaps src/ui/reports.py
+src/ui/processing.py,Alternate processing page,Unused,Not imported by app; duplicated processing logic
+src/ui/reports.py,Alternate reports page,Unused,Not imported by app; duplicated report logic
+src/ui/sources_page.py,Connections upload and Postgres poll page,Partial,Upload sanitization and live polling
+src/ui/styles.py,Design system CSS and badges,Complete,Matches requested fonts and forest-green primary
+src/watcher/__init__.py,Package marker,Complete,No implementation
+src/watcher/csv_watcher.py,CSV/XLSX drop watcher,Partial,Stability check but no immutable snapshot
+src/watcher/notify.py,Notification insert,Complete,Global fingerprint deduplication
+src/watcher/pg_watcher.py,Poll three HR tables,Partial,Fixed table list and content fingerprint
+src/watcher/run_watchers.py,Start watcher processes,Complete,Runs file and Postgres watcher threads
+src/heartbeat.py,Heartbeat file helper,Partial,Used by Sources health
+docker/sandbox/Dockerfile,Sandbox image,Complete,Python 3.12 pandas/numpy only
+docker/sandbox/sandbox_entry.py,Execute transform in container,Complete,Writes clean/rejected/result files
+docker-compose.yml,Source and sandbox Postgres containers,Partial,No warehouse service
+sql/01_warehouse_setup.sql,Roles and schemas,Partial,Hard-coded passwords and not idempotent for password/ownership changes
+sql/02_tables.sql,Core warehouse tables and catalog comments,Partial,Mostly idempotent but not fully migratory
+sql/03_audit.sql,Audit lineage tables and revokes,Partial,Status constraints incomplete and base SQL not idempotent for schema changes
+sql/04_runs_profile.sql,Profiler JSON column migration,Complete,IF NOT EXISTS migration
+sql/07_query_log.sql,Query logging columns migration,Complete,IF NOT EXISTS migration
+sql/09_general_role.sql,General reader role grants,Partial,Requires psql pw variable and code does not use role
+scripts/check_gemini.py,LLM provider diagnostic,Unused,Ignored by .gitignore and not tracked
+scripts/list_models.py,LLM model diagnostic,Unused,Ignored by .gitignore and not tracked
+scripts/test_guard.py,Guard demonstration,Unused,Ignored by .gitignore and not tracked
+tests/__init__.py,Test package marker,Complete,No implementation
+tests/test_filetypes.py,CSV/Excel file reader tests,Complete,Covers reading and filename matching
+tests/test_sql_validator.py,SQL validator tests,Complete,Covers 24-question department counts and unsafe SQL
+eval/questions.yaml,24 query evaluation cases,Partial,Known expected SQL for 12 cases plus refusals
+config/source_mapping.yaml,Source-to-target mappings,Partial,Covers HR tables and two CSV patterns
+requirements.txt,Python dependencies,Complete,Includes all major runtime packages
+.env.example,Environment variable template,Complete,Contains all known code variables
+.gitignore,Repository exclusions,Partial,Excludes scripts and runtime data; no docs/audit exclusion
+.streamlit/config.toml,Streamlit configuration,Complete,Configuration tracked
+docker-compose.yml,Source and sandbox database containers,Partial,No warehouse database

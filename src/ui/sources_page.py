@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
-import hashlib
 import html
-import io
 import os
 import re
 import time
@@ -12,14 +10,23 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import streamlit as st
 from sqlalchemy import text
 
 from src.config import INCOMING_DIR, get_source_engine, get_warehouse_engine
+from src.filetypes import fingerprint_bytes, fingerprint_file, match_name, read_table
 from src.heartbeat import age
 from src.watcher.csv_watcher import _load_csv_mappings, process_csv_file
 from src.watcher.pg_watcher import DEFAULT_TABLES, poll_once
+from src.filetypes import list_sheets
+from src.connectors.excel_connector import (
+    check_source,
+    list_sources,
+    pick_key_column,
+    register_source,
+    remove,
+    set_active,
+)
 
 _SOURCE_TABLES = ("applications", "employees", "assignments")
 _WAREHOUSE_TABLES = (
@@ -62,7 +69,7 @@ def _short_error(exc: Exception) -> str:
     if "connection refused" in low:
         return (
             "Connection refused: the database container is not running. "
-            "Start Docker Desktop and run docker compose up -d"
+            "Start the configured HR Postgres service or verify SOURCE_DB_HOST/SOURCE_DB_PORT"
         )
     if "password authentication failed" in low:
         return "Wrong password. Check the password in .env"
@@ -101,14 +108,17 @@ def _check_db(get_engine: Any, tables: tuple[str, ...], qualified: bool) -> dict
             engine.dispose()
 
 
+@st.cache_data(ttl=4)
 def check_source_db() -> dict[str, Any]:
     return _check_db(get_source_engine, _SOURCE_TABLES, qualified=False)
 
 
+@st.cache_data(ttl=4)
 def check_warehouse() -> dict[str, Any]:
     return _check_db(get_warehouse_engine, _WAREHOUSE_TABLES, qualified=True)
 
 
+@st.cache_data(ttl=4)
 def check_sandbox() -> dict[str, Any]:
     start = time.perf_counter()
     try:
@@ -181,27 +191,17 @@ def render_connections() -> None:
     with watcher_col:
         _connection_card(
             "Watcher",
-            check_process("watcher", "python -m src.watcher.run_watchers", "CSV and Postgres watchers"),
+            check_process("watcher", "python -m src.watcher.run_watchers", "CSV, Excel, and Postgres watchers"),
         )
 
 
 def _target_table(filename: str, mappings: list[dict[str, Any]]) -> str | None:
+    mapped_name = match_name(filename)
     for mapping in mappings:
         pattern = mapping.get("file_pattern")
-        if pattern and fnmatch.fnmatch(filename, str(pattern)) and mapping.get("target_table"):
+        if pattern and fnmatch.fnmatch(mapped_name, str(pattern)) and mapping.get("target_table"):
             return str(mapping["target_table"])
     return None
-
-
-def _read_csv_bytes(data: bytes) -> pd.DataFrame:
-    last_exc: Exception | None = None
-    for encoding in ("utf-8", "latin-1"):
-        try:
-            return pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False, encoding=encoding)
-        except UnicodeDecodeError as exc:
-            last_exc = exc
-    assert last_exc is not None
-    raise last_exc
 
 
 def _lookup_notification(fingerprint: str) -> dict[str, Any] | None:
@@ -220,19 +220,23 @@ def _lookup_notification(fingerprint: str) -> dict[str, Any] | None:
 def _sanitize_filename(name: str) -> str:
     base = os.path.basename(str(name).replace("\\", "/"))
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base)
-    stem = Path(cleaned).stem.lstrip(".") or "upload"
-    return f"{stem}.csv"
+    candidate = Path(cleaned)
+    extension = candidate.suffix.lower()
+    if extension not in {".csv", ".xlsx"}:
+        extension = ".csv"
+    stem = candidate.stem.lstrip(".") or "upload"
+    return f"{stem}{extension}"
 
 
 def _different_content(path: Path, fingerprint: str) -> bool:
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest() != fingerprint
+        return fingerprint_file(path) != fingerprint
     except OSError:
         return True
 
 
 def save_and_register(name: str, data: bytes) -> dict[str, Any]:
-    fingerprint = hashlib.sha256(data).hexdigest()
+    fingerprint = fingerprint_bytes(data)
     existing = _lookup_notification(fingerprint)
     if existing is not None:
         return {
@@ -248,10 +252,11 @@ def save_and_register(name: str, data: bytes) -> dict[str, Any]:
     target = INCOMING_DIR / safe_name
     if target.exists() and _different_content(target, fingerprint):
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        target = INCOMING_DIR / f"{stem}_{stamp}.csv"
+        extension = Path(safe_name).suffix
+        target = INCOMING_DIR / f"{stem}_{stamp}{extension}"
         counter = 1
         while target.exists() and _different_content(target, fingerprint):
-            target = INCOMING_DIR / f"{stem}_{stamp}_{counter}.csv"
+            target = INCOMING_DIR / f"{stem}_{stamp}_{counter}{extension}"
             counter += 1
     target.write_bytes(data)
     process_csv_file(target)
@@ -271,8 +276,8 @@ def _render_upload_tab() -> None:
         st.session_state["upload_nonce"] = 0
     nonce = int(st.session_state["upload_nonce"])
     files = st.file_uploader(
-        "Choose CSV files",
-        type=["csv"],
+        "Choose CSV or Excel files",
+        type=["csv", "xlsx"],
         accept_multiple_files=True,
         key=f"sources_upload_{nonce}",
     )
@@ -285,7 +290,7 @@ def _render_upload_tab() -> None:
         target_table = _target_table(name, mappings)
         with st.expander(name):
             try:
-                df = _read_csv_bytes(data)
+                df = read_table(data, name=name)
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Could not read {name}: {_short_error(exc)}")
                 continue
@@ -296,7 +301,7 @@ def _render_upload_tab() -> None:
             if target_table is None:
                 st.warning(
                     "No mapping: this file will reach the Inbox but stop with Needs help. "
-                    "Rename it like app_performance_N.csv or app_feedback_N.csv, "
+                    "Rename it like app_performance_N.csv/.xlsx or app_feedback_N.csv/.xlsx, "
                     "or add a mapping to config/source_mapping.yaml."
                 )
             st.dataframe(df.head(5), width="stretch")
@@ -326,6 +331,9 @@ def _render_upload_tab() -> None:
             else:
                 messages.append(("error", f"{name} could not be registered in the Inbox."))
         st.session_state["sources_flash"] = messages
+        for kind, message in messages:
+            if kind == "success":
+                st.toast(message)
         st.session_state["upload_nonce"] = nonce + 1
         st.rerun()
 
@@ -392,9 +400,96 @@ def _render_postgres_tab() -> None:
             st.info("No changes since the last check.")
 
 
+def _render_excel_connections_tab() -> None:
+    st.caption(
+        "In File Explorer hold Shift, right-click the workbook, choose Copy as path, "
+        "then remove the quotes."
+    )
+    path_text = st.text_input("Workbook path")
+    sheets: list[str] = []
+    if path_text:
+        try:
+            sheets = list_sheets(Path(path_text).expanduser().resolve())
+        except Exception as exc:
+            st.warning(f"Could not read workbook sheets: {type(exc).__name__}: {exc}")
+    sheet = st.selectbox("Sheet", sheets) if sheets else None
+    target_table = st.selectbox(
+        "Target table",
+        [
+            "core.applications",
+            "it.employees",
+            "it.assignments",
+            "sales.app_performance",
+            "sales.app_feedback",
+        ],
+    )
+    key_column = None
+    if path_text and sheet:
+        try:
+            frame = read_table(Path(path_text), sheet=sheet)
+            guessed = pick_key_column(frame)
+            key_column = st.selectbox(
+                "Key column",
+                [None] + list(frame.columns),
+                index=(list(frame.columns).index(guessed) + 1 if guessed in frame.columns else 0),
+                format_func=lambda value: "None (row position)" if value is None else str(value),
+            )
+            st.dataframe(frame.head(5), width="stretch")
+        except Exception as exc:
+            st.error(f"Could not preview the sheet: {type(exc).__name__}: {exc}")
+    if st.button("Connect workbook", type="primary", disabled=not (path_text and sheet)):
+        try:
+            source_id = register_source(
+                name=Path(path_text).stem,
+                path=path_text,
+                sheet_name=str(sheet),
+                target_table=target_table,
+                key_column=key_column,
+            )
+            st.success(f"Connected workbook #{source_id}.")
+        except Exception as exc:
+            st.error(f"Could not connect workbook: {type(exc).__name__}: {exc}")
+
+    st.subheader("Connected workbooks")
+    try:
+        sources = list_sources()
+    except Exception as exc:
+        st.error(f"Could not load connected workbooks: {type(exc).__name__}: {exc}")
+        return
+    if not sources:
+        st.info("No workbooks are connected.")
+        return
+    for source in sources:
+        with st.container(border=True):
+            st.markdown(f"**{_esc(source['name'])}**")
+            st.caption(f"{source['path']} / {source['sheet_name']}")
+            chip = "Watching" if source["active"] else "Paused"
+            st.caption(f"{chip} · Last checked: {source['last_checked'] or 'never'}")
+            if source["last_error"]:
+                st.error(source["last_error"])
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                if st.button("Check now", key=f"excel_check_{source['id']}"):
+                    result = check_source(source, force=True)
+                    if result["state"] == "changed":
+                        st.success("A changed Excel snapshot was registered.")
+                    elif result["state"] == "unchanged":
+                        st.info("No change detected.")
+                    else:
+                        st.error(str(result["detail"]))
+            with c2:
+                if st.button("Pause" if source["active"] else "Resume", key=f"excel_toggle_{source['id']}"):
+                    set_active(int(source["id"]), not bool(source["active"]))
+                    st.rerun()
+            with c3:
+                if st.button("Disconnect", key=f"excel_remove_{source['id']}"):
+                    remove(int(source["id"]))
+                    st.rerun()
+
+
 def render_sources_page() -> None:
     st.title("Sources")
-    st.caption("Upload CSV files, check live connections, and poll the HR Postgres source.")
+    st.caption("Upload CSV or Excel files, check live connections, and poll the HR Postgres source.")
     flash = st.session_state.pop("sources_flash", []) or []
     for kind, message in flash:
         if kind == "success":
@@ -406,8 +501,12 @@ def render_sources_page() -> None:
     st.subheader("Connections")
     render_connections()
     st.subheader("Add data")
-    upload_tab, postgres_tab = st.tabs(["Upload CSV files", "Postgres source"])
+    upload_tab, postgres_tab, excel_tab = st.tabs(
+        ["Upload files", "Postgres source", "Connected Excel workbooks"]
+    )
     with upload_tab:
         _render_upload_tab()
     with postgres_tab:
         _render_postgres_tab()
+    with excel_tab:
+        _render_excel_connections_tab()

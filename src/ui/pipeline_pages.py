@@ -10,6 +10,7 @@ import streamlit as st
 from sqlalchemy import text
 
 from src.config import get_warehouse_engine
+from src.heartbeat import age
 
 
 # -------------------------
@@ -206,6 +207,8 @@ def list_runs(limit: int = 15) -> list[dict[str, Any]]:
             r.error_log,
             r.qa_report,
             r.generated_code,
+            r.rows_loaded,
+            r.quarantined,
             n.source_type,
             n.source_name,
             n.object_name,
@@ -231,6 +234,7 @@ def awaiting_count() -> int:
     return int(value)
 
 
+@st.cache_data(ttl=4)
 def overview() -> dict[str, Any]:
     engine = get_warehouse_engine()
     with engine.connect() as conn:
@@ -240,21 +244,19 @@ def overview() -> dict[str, Any]:
         run_rows = conn.execute(
             text("SELECT status, COUNT(*) AS c FROM audit.runs GROUP BY status")
         ).mappings().all()
-        stuck = conn.execute(
+        waiting = conn.execute(
             text(
                 """
                 SELECT COUNT(*)
                 FROM audit.runs
-                WHERE status = 'started'
-                  AND started_at IS NOT NULL
-                  AND started_at < now() - interval '20 seconds'
+                WHERE status IN ('started', 'profiling', 'coding', 'healing')
                 """
             )
         ).scalar_one()
     return {
         "notifications": {str(r["status"]): int(r["c"]) for r in notif_rows},
         "runs": {str(r["status"]): int(r["c"]) for r in run_rows},
-        "stuck_started": int(stuck or 0),
+        "waiting": int(waiting or 0),
     }
 
 
@@ -343,11 +345,14 @@ def explain(run: dict[str, Any]) -> tuple[str, str, list[str]]:
     if any(k in low for k in ["all llm providers failed", "model_not_found", "api key", "quota", "429", "llm"]):
         hints.append("Check GEMINI_API_KEY, GEMINI_MODEL, GROQ_API_KEY and GROQ_MODEL in .env, then press Retry.")
     if "connection refused" in low or "could not connect" in low:
-        hints.append("Start Docker Desktop, run docker compose up -d, and check PostgreSQL.")
+        hints.append(
+            "Start the configured HR Postgres or warehouse database and verify "
+            "SOURCE_DB_HOST/SOURCE_DB_PORT and WAREHOUSE connection settings."
+        )
     if "docker" in low or "etl-sandbox" in low:
         hints.append(r"Build the sandbox image: docker build -t etl-sandbox docker\sandbox")
     if "foreign key" in low:
-        hints.append("Load parent tables first: applications, employees, assignments, then the CSV files.")
+        hints.append("Load parent tables first: applications, employees, assignments, then the file sources.")
     if "no mapping" in low or (status == "needs_help" and err.get("reason")):
         hints.append("Add the source to config/source_mapping.yaml.")
     if "on conflict" in low or "duplicate key" in low:
@@ -429,7 +434,7 @@ def _health_fragment() -> None:
     awaiting = int(runs.get("awaiting_approval", 0))
     loaded = int(runs.get("loaded", 0))
     problems = sum(int(runs.get(s, 0)) for s in ["failed", "needs_help", "load_failed"])
-    stuck = int(ov.get("stuck_started", 0))
+    waiting = int(ov.get("waiting", 0))
 
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("New in inbox", new_inbox)
@@ -438,10 +443,11 @@ def _health_fragment() -> None:
     c4.metric("Loaded", loaded)
     c5.metric("Problems", problems)
 
-    if stuck > 0:
+    worker_age = age("worker")
+    if waiting > 0 and (worker_age is None or worker_age > 15):
         st.warning(
-            f"{stuck} run(s) are waiting but nothing is processing them. The worker is probably not running. "
-            "Start it in a terminal: python -m src.worker"
+            f"{waiting} run(s) are waiting but the worker is not running. "
+            "Start it: python -m src.worker"
         )
 
 
@@ -542,6 +548,11 @@ def _processing_list() -> None:
                 )
             st.markdown(tracker_html(run), unsafe_allow_html=True)
             st.caption(f"{_esc(row_count)} rows, attempts used { _esc(attempts) } of 3, started {started}")
+            if status == "loaded":
+                st.caption(
+                    f"Rows loaded: {int(run.get('rows_loaded') or 0)} · "
+                    f"Quarantined: {int(run.get('quarantined') or 0)}"
+                )
             if status in {"failed", "needs_help", "load_failed"}:
                 _render_problem_block(run, show_retry=True)
             _render_attempt_log(run)
@@ -629,6 +640,29 @@ def _prereq_missing(target_table: str) -> list[str]:
     return missing
 
 
+def _target_row_count(target_table: str) -> int | None:
+    allowed = {
+        "core.applications",
+        "it.employees",
+        "it.assignments",
+        "sales.app_performance",
+        "sales.app_feedback",
+    }
+    if target_table not in allowed:
+        return None
+    schema, name = target_table.split(".", 1)
+    engine = get_warehouse_engine()
+    try:
+        with engine.connect() as conn:
+            return int(
+                conn.execute(
+                    text(f'SELECT COUNT(*) FROM "{schema}"."{name}"')
+                ).scalar_one()
+            )
+    finally:
+        engine.dispose()
+
+
 def _render_report_card(run: dict[str, Any], approver: str) -> None:
     rid = int(run["id"])
     status = str(run.get("status") or "")
@@ -644,6 +678,13 @@ def _render_report_card(run: dict[str, Any], approver: str) -> None:
             st.markdown(f'<div class="card-subtle">Run #{_esc(rid)} · target: <span class="meta-mono">{_esc(target_table)}</span></div>', unsafe_allow_html=True)
         with right:
             st.markdown(f'<div style="text-align:right;padding-top:4px;">{status_badge(status)}</div>', unsafe_allow_html=True)
+
+        try:
+            existing_count = _target_row_count(target_table)
+        except Exception:
+            existing_count = None
+        if existing_count is not None:
+            st.caption(f"Rows already in {target_table}: {existing_count:,}")
 
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Rows received", counts["input"])
@@ -730,6 +771,7 @@ def _render_report_card(run: dict[str, Any], approver: str) -> None:
                 elif isinstance(result, dict) and result.get("ok"):
                     msg = f"Loaded {result.get('rows_loaded', 0)} rows ({result.get('quarantined', 0)} quarantined). {result.get('message','')}"
                     st.session_state["flash"] = ("good", msg)
+                    st.toast(msg)
                 else:
                     msg = result.get("message") if isinstance(result, dict) else str(result)
                     st.session_state["flash"] = ("bad", f"Load failed: {msg}")
@@ -819,6 +861,8 @@ def render_reports_page(approver: str) -> None:
                     "run": f"#{r.get('id')}",
                     "source": _display_name(r),
                     "result": str(r.get("status")),
+                    "rows loaded": int(r.get("rows_loaded") or 0),
+                    "quarantined": int(r.get("quarantined") or 0),
                     "finished": _relative_time(r.get("finished_at")),
                 }
             )

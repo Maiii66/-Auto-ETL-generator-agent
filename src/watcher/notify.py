@@ -16,6 +16,7 @@ def create_notification(
     fingerprint: str,
     row_count: int | None,
     columns: list[str] | dict[str, Any] | None,
+    details: dict[str, Any] | None = None,
 ) -> bool:
     """Insert a notification row. Returns True if inserted, False if duplicate fingerprint."""
     engine = get_warehouse_engine()
@@ -23,9 +24,10 @@ def create_notification(
     sql = text(
         """
         INSERT INTO audit.notifications
-            (source_type, source_name, object_name, fingerprint, row_count, columns, status)
+            (source_type, source_name, object_name, fingerprint, row_count, columns, details, status)
         VALUES
-            (:source_type, :source_name, :object_name, :fingerprint, :row_count, CAST(:columns AS jsonb), 'new')
+            (:source_type, :source_name, :object_name, :fingerprint, :row_count,
+             CAST(:columns AS jsonb), CAST(:details AS jsonb), 'new')
         ON CONFLICT (fingerprint) DO NOTHING
         RETURNING id
         """
@@ -40,6 +42,7 @@ def create_notification(
                 "fingerprint": fingerprint,
                 "row_count": row_count,
                 "columns": columns_json,
+                "details": json.dumps(details or {}, ensure_ascii=False),
             },
         )
         inserted = result.first() is not None

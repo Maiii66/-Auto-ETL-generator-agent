@@ -1,5 +1,8 @@
+# Legacy database containers are opt-in. Docker is now primarily needed for the
+# etl-sandbox image: docker build -t etl-sandbox docker/sandbox
 services:
   source_db:
+    profiles: ["legacy"]
     image: postgres:16
     container_name: etl_source_db
     environment:
@@ -10,6 +13,7 @@ services:
     volumes: [source_data:/var/lib/postgresql/data]
 
   sandbox_db:
+    profiles: ["legacy"]
     image: postgres:16
     container_name: etl_sandbox_db
     environment:
