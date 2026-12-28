@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from src.query.agent import ask
 from src.config import get_warehouse_engine
+from src.ui.db import query_log_columns, query_log_schema_warnings
 
 _EXAMPLES = {
     "it": [
@@ -30,6 +31,7 @@ _EXAMPLES = {
 
 
 def _last_data_load() -> str:
+    engine = None
     try:
         engine = get_warehouse_engine()
         with engine.connect() as connection:
@@ -38,7 +40,6 @@ def _last_data_load() -> str:
                     "SELECT max(finished_at) FROM audit.runs WHERE status = 'loaded'"
                 )
             ).scalar_one()
-        engine.dispose()
         if value is None:
             return "never"
         import datetime
@@ -55,8 +56,34 @@ def _last_data_load() -> str:
             return f"{hours} hours ago"
         days = seconds // 86400
         return f"{days} days ago"
-    except Exception:
-        return "unknown"
+    except Exception as exc:
+        detail = str(exc).splitlines()[0][:180]
+        return f"unavailable ({type(exc).__name__}: {detail})"
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+def _query_history() -> list[dict[str, Any]]:
+    engine = get_warehouse_engine()
+    try:
+        available = set(query_log_columns())
+        selected = ["department", "question", "sql_used", "row_count", "created_at"]
+        selected.extend(
+            column
+            for column in ("ok", "error", "duration_ms", "attempts")
+            if column in available
+        )
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    f"SELECT {', '.join(selected)} FROM audit.query_log "
+                    "ORDER BY created_at DESC, id DESC LIMIT 10"
+                )
+            ).mappings().all()
+        return [dict(row) for row in rows]
+    finally:
+        engine.dispose()
 
 
 def _show_result(result: dict[str, Any]) -> None:
@@ -80,7 +107,20 @@ def _show_result(result: dict[str, Any]) -> None:
         unsafe_allow_html=True,
     )
     frame = pd.DataFrame(result["rows"], columns=result["columns"])
-    st.dataframe(frame, width="stretch")
+    result_tab, chart_tab = st.tabs(["Results", "Chart"])
+    with result_tab:
+        st.dataframe(frame, width="stretch")
+    numeric_columns = list(frame.select_dtypes(include="number").columns)
+    with chart_tab:
+        if len(frame) > 1 and numeric_columns:
+            chart_data = frame.head(50)
+            st.bar_chart(
+                chart_data,
+                x=None if frame.columns[0] in numeric_columns else frame.columns[0],
+                y=numeric_columns,
+            )
+        else:
+            st.info("A chart is available when the query returns multiple rows and numeric columns.")
     rows_metric, time_metric = st.columns(2)
     rows_metric.metric("Rows", result["row_count"])
     time_metric.metric("Time", f"{result['duration_ms'] / 1000:.2f} s")
@@ -89,7 +129,7 @@ def _show_result(result: dict[str, Any]) -> None:
 
 
 def render_ask_page() -> None:
-    st.title("Ask data")
+    st.title("Ask Your Data")
     department = st.radio(
         "Department",
         options=["it", "sales", "general"],
@@ -115,7 +155,10 @@ def render_ask_page() -> None:
             "The General reader can see core.*, sales.*, it.assignments, and "
             "it.employees_masked (raw personal data stays hidden)."
         )
-    st.caption(f"Last data load: {_last_data_load()}")
+    last_load = _last_data_load()
+    st.caption(f"Last data load: {last_load}")
+    if last_load.startswith("unavailable"):
+        st.warning(f"Could not read the last warehouse load: {last_load}")
 
     for index, (column, example) in enumerate(zip(st.columns(3), _EXAMPLES[department])):
         with column:
@@ -134,10 +177,13 @@ def render_ask_page() -> None:
         else:
             with st.spinner("Querying the warehouse..."):
                 result = ask(department, question)
+            st.session_state["ask_data_result"] = result
             history = st.session_state.get("ask_data_history", [])
             history.append({"department": department, "question": question.strip()})
             st.session_state["ask_data_history"] = history[-5:]
-            _show_result(result)
+    saved_result = st.session_state.get("ask_data_result")
+    if isinstance(saved_result, dict) and saved_result.get("department") == department:
+        _show_result(saved_result)
 
     history = st.session_state.get("ask_data_history", [])
     if history:
@@ -145,3 +191,16 @@ def render_ask_page() -> None:
         for item in reversed(history):
             label = "IT" if item["department"] == "it" else "Sales"
             st.write(f"{label}: {item['question']}")
+
+    st.subheader("Recent query history")
+    try:
+        for warning in query_log_schema_warnings():
+            st.warning(warning)
+        query_history = _query_history()
+    except Exception as exc:
+        st.error(f"Could not load query history: {type(exc).__name__}: {str(exc).splitlines()[0][:240]}")
+    else:
+        if query_history:
+            st.dataframe(query_history, width="stretch", hide_index=True)
+        else:
+            st.info("No query history has been recorded yet.")

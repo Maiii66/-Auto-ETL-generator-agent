@@ -1,19 +1,44 @@
+# Local environment and secrets
 .env
-__pycache__/
+.env.*
+!.env.example
+
+# Python environments, bytecode, and test/tool caches
 .venv/
-data/incoming_csv/*
-!data/incoming_csv/.gitkeep
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE and editor state
+.vscode/
+.idea/
+
+# Local databases, logs, and temporary files
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.tmp
+
+# Runtime data and generated outputs
 data/raw/
 data/clean/
 data/cache/
 data/sandbox_runs/
-.vscode/
-.idea/
-scripts/
-data/heartbeat_*.txt
+data/snapshots/
 data/excel_snapshots/
 data/excel_versions/
+data/heartbeat_*.txt
+data/incoming_csv/*
+!data/incoming_csv/.gitkeep
+eval/ingestion_results.json
 
-data/snapshots/
-
-data/snapshots/
+# Build artifacts
+build/
+dist/
+*.egg-info/

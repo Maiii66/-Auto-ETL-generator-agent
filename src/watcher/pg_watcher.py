@@ -14,7 +14,14 @@ from src.filetypes import SNAPSHOT_ROOT
 from src.watcher.notify import create_notification
 
 DEFAULT_TABLES = ["applications", "employees", "assignments"]
+_ALLOWED_TABLES = frozenset(DEFAULT_TABLES)
 DEFAULT_INTERVAL_SECONDS = 15
+
+
+def _qualified_source_table(table_name: str) -> str:
+    if table_name not in _ALLOWED_TABLES:
+        raise ValueError(f"Unsupported source table: {table_name}")
+    return f'public."{table_name}"'
 
 
 def _get_columns(conn, table_name: str) -> list[str]:
@@ -33,11 +40,12 @@ def _get_columns(conn, table_name: str) -> list[str]:
 
 
 def _compute_fingerprint(conn, table_name: str) -> tuple[int, str | None]:
+    qualified_table = _qualified_source_table(table_name)
     # row_count and content fingerprint; NULL fingerprint when table is empty
     # t::text gives a stable per-row representation; ORDER BY t::text makes it deterministic.
     sql = text(
         f"SELECT COUNT(*) AS row_count, md5(string_agg(t::text, ',' ORDER BY t::text)) AS fingerprint "
-        f"FROM (SELECT * FROM public.{table_name}) AS t"
+        f"FROM (SELECT * FROM {qualified_table}) AS t"
     )
     row = conn.execute(sql).one()
     row_count = int(row.row_count)
@@ -50,6 +58,7 @@ def check_table(
     source_name: str = "hr_postgres",
     last_seen: dict[str, str] | None = None,
 ) -> None:
+    qualified_table = _qualified_source_table(table_name)
     engine = get_source_engine()
     try:
         with engine.connect() as conn:
@@ -72,7 +81,7 @@ def check_table(
         engine = get_source_engine()
         with engine.connect() as conn:
             chunks = pd.read_sql_query(
-                text(f'SELECT * FROM public."{table_name}"'),
+                text(f"SELECT * FROM {qualified_table}"),
                 conn,
                 chunksize=5000,
             )

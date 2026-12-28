@@ -1,6 +1,13 @@
-CREATE ROLE etl_loader LOGIN PASSWORD 'loader_pass';
-CREATE ROLE it_reader LOGIN PASSWORD 'it_pass';
-CREATE ROLE sales_reader LOGIN PASSWORD 'sales_pass';
+\getenv loader_pw LOADER_PASSWORD
+\getenv it_reader_pw IT_READER_PASSWORD
+\getenv sales_reader_pw SALES_READER_PASSWORD
+
+SELECT format('CREATE ROLE etl_loader LOGIN PASSWORD %L', :'loader_pw')
+\gexec
+SELECT format('CREATE ROLE it_reader LOGIN PASSWORD %L', :'it_reader_pw')
+\gexec
+SELECT format('CREATE ROLE sales_reader LOGIN PASSWORD %L', :'sales_reader_pw')
+\gexec
 
 CREATE SCHEMA staging AUTHORIZATION etl_loader;
 CREATE SCHEMA it AUTHORIZATION etl_loader;

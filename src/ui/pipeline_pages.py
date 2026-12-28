@@ -480,7 +480,12 @@ def _render_attempt_log(run: dict[str, Any]) -> None:
                         st.markdown(f"- {_esc(fc)}")
 
 
-def _render_problem_block(run: dict[str, Any], *, show_retry: bool = True) -> None:
+def _render_problem_block(
+    run: dict[str, Any],
+    *,
+    show_retry: bool = True,
+    key_prefix: str = "run",
+) -> None:
     status = str(run.get("status") or "")
     err = _json_obj(run.get("error_log"))
     title, detail, hints = explain(run)
@@ -497,7 +502,7 @@ def _render_problem_block(run: dict[str, Any], *, show_retry: bool = True) -> No
         # hide Retry for needs_help runs that have a "reason" key (no-mapping case)
         if status == "needs_help" and err.get("reason"):
             return
-        if st.button("Retry", key=f"retry_{run.get('id')}"):
+        if st.button("Retry", key=f"retry_{key_prefix}_{run.get('id')}"):
             ok = False
             try:
                 ok = retry_run(int(run["id"]))
@@ -554,12 +559,12 @@ def _processing_list() -> None:
                     f"Quarantined: {int(run.get('quarantined') or 0)}"
                 )
             if status in {"failed", "needs_help", "load_failed"}:
-                _render_problem_block(run, show_retry=True)
+                _render_problem_block(run, show_retry=True, key_prefix="processing")
             _render_attempt_log(run)
 
 
 def render_processing_page() -> None:
-    st.title("Processing")
+    st.title("Pipeline Runs")
     st.caption("Auto-refreshes every 5 seconds.")
     _processing_list()
 
@@ -801,7 +806,7 @@ def _render_report_card(run: dict[str, Any], approver: str) -> None:
 
 
 def render_reports_page(approver: str) -> None:
-    st.title("Reports")
+    st.title("Final Approval")
 
     flash = st.session_state.pop("flash", None)
     if isinstance(flash, (tuple, list)) and len(flash) == 2:
@@ -847,7 +852,7 @@ def render_reports_page(approver: str) -> None:
                     unsafe_allow_html=True,
                 )
                 st.markdown(status_badge(status), unsafe_allow_html=True)
-                _render_problem_block(run, show_retry=True)
+                _render_problem_block(run, show_retry=True, key_prefix="approval")
                 _render_attempt_log(run)
     else:
         st.caption("No runs need attention.")

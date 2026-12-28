@@ -1,8 +1,9 @@
--- Run first: CREATE DATABASE hr_source;
--- Run as postgres connected to hr_source:
--- psql -d hr_source -U postgres -v pw='...' -f sql/11_hr_source_role.sql
+-- Optional read-only role template for a source database named hr_source.
+-- Set SOURCE_DB_NAME=hr_source, SOURCE_DB_USER=hr_reader, and SOURCE_DB_PASSWORD.
+-- Run as a database administrator connected to hr_source.
+\getenv hr_reader_pw SOURCE_DB_PASSWORD
 
-SELECT format('CREATE ROLE hr_reader LOGIN PASSWORD %L', :'pw')
+SELECT format('CREATE ROLE hr_reader LOGIN PASSWORD %L', :'hr_reader_pw')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'hr_reader')
 \gexec
 

@@ -17,23 +17,24 @@ import streamlit as st
 
 from src.ui.ask_page import render_ask_page
 from src.ui.db import (
-    count_new,
     dismiss,
     list_notifications,
+    notification_schema_warnings,
     start_processing,
     use_target_and_start,
 )
-from src.ui.ask_page import render_ask_page
-from src.ui.sources_page import render_sources_page
+from src.ui.sources_page import check_process, render_sources_page
 from src.ui.pipeline_pages import (
-    awaiting_count,
     inject_extra_css,
-    render_health,
     render_processing_page,
     render_reports_page,
 )
-from src.ui.styles import inject_css, status_badge_html, tag_html
+from src.ui.styles import inject_css, render_page_header, status_badge_html, tag_html
 from src.agents.suggest import allowed_targets, suggest_target
+from src.ui.audit_page import render_audit_page
+from src.ui.dashboard import render_overview
+from src.ui.settings_page import render_settings_page
+from src.ui.warehouse_page import render_warehouse_page
 
 st.set_page_config(layout="wide", page_title="Auto ETL Agent")
 inject_css()
@@ -123,6 +124,33 @@ def _column_names(columns: Any) -> list[str]:
     return [str(columns)]
 
 
+def _change_type(notification: dict[str, Any]) -> str:
+    source_type = str(notification.get("source_type") or "source").lower()
+    details = notification.get("details")
+    if isinstance(details, dict) and details.get("kind") == "connected_excel":
+        return "Connected workbook change"
+    if source_type == "csv":
+        return "CSV file snapshot"
+    if source_type == "excel":
+        return "Excel file snapshot"
+    if source_type == "postgres":
+        return "PostgreSQL table change"
+    return f"{source_type.title()} source update"
+
+
+def _changed_columns(details: dict[str, Any]) -> list[str]:
+    changed: set[str] = set()
+    for key in ("columns_added", "columns_removed"):
+        columns = details.get(key)
+        if isinstance(columns, (list, tuple)):
+            changed.update(str(column) for column in columns)
+    changes = details.get("changes")
+    for item in changes if isinstance(changes, list) else []:
+        if isinstance(item, dict) and item.get("column") is not None:
+            changed.add(str(item["column"]))
+    return sorted(changed)
+
+
 def _format_row_count(value: Any) -> str:
     if value is None:
         return "unknown"
@@ -146,6 +174,11 @@ def _render_notification_card(notification: dict[str, Any], approver_name: str) 
         top_left, top_right = st.columns([5, 1])
         with top_left:
             st.markdown(tag_html(notification.get("source_type")), unsafe_allow_html=True)
+            st.markdown(
+                f'<span class="pill" style="background:#E8F5ED;color:#003921;">'
+                f'{_escape(_change_type(notification))}</span>',
+                unsafe_allow_html=True,
+            )
             details = notification.get("details")
             if isinstance(details, dict) and details.get("kind") == "connected_excel":
                 st.markdown(
@@ -178,11 +211,22 @@ def _render_notification_card(notification: dict[str, Any], approver_name: str) 
                 unsafe_allow_html=True,
             )
 
-        with st.expander("Columns"):
+        with st.expander("Columns and changed columns"):
             if columns:
                 st.markdown(", ".join(f"`{c}`" for c in columns))
             else:
                 st.caption("No column information.")
+            if isinstance(details, dict) and details.get("kind") == "connected_excel":
+                changed_columns = _changed_columns(details)
+                st.markdown("**Changed columns**")
+                if changed_columns:
+                    st.markdown(", ".join(f"`{column}`" for column in changed_columns))
+                else:
+                    st.caption("No column-level changes were recorded for this snapshot.")
+            else:
+                st.caption(
+                    "This source records the detected column set; column-level diffs are not available."
+                )
 
         details = notification.get("details")
         if isinstance(details, dict) and details.get("kind") == "connected_excel":
@@ -201,54 +245,65 @@ def _render_notification_card(notification: dict[str, Any], approver_name: str) 
             st.caption("Snapshot saved")
 
         if status == "new":
-            if source_name == "unmapped" or not source_name:
+            target_is_unmapped = source_name == "unmapped" or not source_name
+            target_override_available = "target_override" in notification
+            if target_is_unmapped:
                 st.markdown("**Unrecognized file**")
-                with st.expander("Choose where this data goes"):
-                    if st.button("Ask AI to suggest a table", key=f"suggest_{nid}"):
-                        try:
-                            st.session_state[f"suggested_{nid}"] = suggest_target(nid)
-                        except Exception as exc:
-                            st.error(f"Could not ask for a suggestion: {type(exc).__name__}: {exc}")
-                    suggestion = st.session_state.get(f"suggested_{nid}")
-                    if isinstance(suggestion, dict):
-                        st.write(suggestion.get("summary", ""))
-                        ranking = suggestion.get("ranking") or []
-                        if ranking:
-                            st.dataframe(ranking, width="stretch", hide_index=True)
-                        if suggestion.get("best") is None:
-                            st.warning(
-                                "No existing table is a good match; this version does not create new tables."
-                            )
-                    targets = allowed_targets()
-                    chosen = st.selectbox(
-                        "Existing target table",
-                        targets,
-                        key=f"target_{nid}",
+                if not target_override_available:
+                    st.warning(
+                        "A target cannot be assigned until sql/13_unrecognized_targets.sql "
+                        "is applied to the warehouse."
                     )
-                    if st.button(
-                        "Use this table and start processing",
-                        key=f"target_start_{nid}",
-                        type="primary",
-                        disabled=not bool(approver_name),
-                    ):
-                        if use_target_and_start(nid, approver_name, chosen):
-                            st.toast(f"Notification #{nid} started.")
-                            st.success(
-                                f"Notification #{nid} marked as started. "
-                                "Follow it on the Processing page."
-                            )
-                        else:
-                            st.warning("The target was invalid or the notification was already handled.")
-                        st.rerun()
+                else:
+                    with st.expander("Choose where this data goes"):
+                        if st.button("Ask AI to suggest a table", key=f"suggest_{nid}"):
+                            try:
+                                st.session_state[f"suggested_{nid}"] = suggest_target(nid)
+                            except Exception as exc:
+                                st.error(f"Could not ask for a suggestion: {type(exc).__name__}: {exc}")
+                        suggestion = st.session_state.get(f"suggested_{nid}")
+                        if isinstance(suggestion, dict):
+                            st.write(suggestion.get("summary", ""))
+                            ranking = suggestion.get("ranking") or []
+                            if ranking:
+                                st.dataframe(ranking, width="stretch", hide_index=True)
+                            if suggestion.get("best") is None:
+                                st.warning(
+                                    "No existing table is a good match; this version does not create new tables."
+                                )
+                        targets = allowed_targets()
+                        chosen = st.selectbox(
+                            "Existing target table",
+                            targets,
+                            key=f"target_{nid}",
+                        )
+                        if st.button(
+                            "Use this table and start processing",
+                            key=f"target_start_{nid}",
+                            type="primary",
+                            disabled=not bool(approver_name),
+                        ):
+                            if use_target_and_start(nid, approver_name, chosen):
+                                st.toast(f"Notification #{nid} started.")
+                                st.success(
+                                    f"Notification #{nid} marked as started. "
+                                    "Follow it on the Pipeline Runs page."
+                                )
+                            else:
+                                st.warning("The target was invalid or the notification was already handled.")
+                            st.rerun()
             if not approver_name:
                 st.warning("Enter your name in the sidebar to approve or dismiss.", icon="⚠️")
-            b1, b2, _spacer = st.columns([1, 1, 4])
+            b1, b2, _ = st.columns([1, 1, 4])
             with b1:
                 if st.button(
                     "Start processing",
                     key=f"start_{nid}",
                     type="primary",
-                    disabled=not bool(approver_name),
+                    disabled=(
+                        not bool(approver_name)
+                        or (target_is_unmapped and not target_override_available)
+                    ),
                 ):
                     ok = start_processing(int(nid), approver_name)
                     if ok:
@@ -282,7 +337,13 @@ def _escape(value: Any) -> str:
 
 @st.fragment(run_every="10s")
 def _inbox_list(approver_name: str) -> None:
-    notifications = list_notifications()
+    try:
+        for warning in notification_schema_warnings():
+            st.warning(warning)
+        notifications = list_notifications()
+    except Exception as exc:
+        st.error(f"Could not load inbox notifications: {type(exc).__name__}: {exc}")
+        return
     if not notifications:
         st.markdown(
             """
@@ -326,33 +387,52 @@ def render_placeholder_page(name: str, phase: str, description: str) -> None:
 
 
 # Sidebar
-try:
-    new_count = count_new()
-except Exception:
-    new_count = 0
-try:
-    awaiting = awaiting_count()
-except Exception:
-    awaiting = 0
-
-PAGES = {
-    "Inbox": f"Inbox ({new_count})" if new_count else "Inbox",
-    "Sources": "Sources",
-    "Processing": "Processing",
-    "Reports": f"Reports ({awaiting})" if awaiting else "Reports",
-    "Ask data": "Ask data",
-}
+PAGES = [
+    "Overview",
+    "Data Sources",
+    "Inbox",
+    "Pipeline Runs",
+    "Data Warehouse",
+    "Ask Your Data",
+    "Audit Logs",
+    "Settings",
+]
 
 with st.sidebar:
-    st.markdown('<div class="brand-title">Auto ETL Agent</div>', unsafe_allow_html=True)
-    st.caption("Human-in-the-loop data loading")
-    page = st.radio(
-        "Navigation",
-        options=list(PAGES),
-        format_func=lambda p: PAGES[p],
-        key="nav_page",
-        label_visibility="collapsed",
+    st.markdown(
+        '<div class="brand-lockup"><span class="brand-mark">'
+        '<span class="material-symbols-outlined">hub</span></span>'
+        '<span class="brand-title">AutoETL</span></div>',
+        unsafe_allow_html=True,
     )
+    st.caption("AI-powered data operations")
+    page_icons = {
+        "Overview": "dashboard",
+        "Data Sources": "database",
+        "Inbox": "inbox",
+        "Pipeline Runs": "account_tree",
+        "Data Warehouse": "table_chart",
+        "Ask Your Data": "query_stats",
+        "Audit Logs": "history",
+        "Settings": "settings",
+    }
+    if st.session_state.get("nav_page_enterprise") not in PAGES:
+        st.session_state["nav_page_enterprise"] = "Overview"
+    for nav_page in PAGES:
+        if st.button(
+            nav_page,
+            key=f"nav_{nav_page.lower().replace(' ', '_')}",
+            icon=f":material/{page_icons[nav_page]}:",
+            type=(
+                "primary"
+                if st.session_state["nav_page_enterprise"] == nav_page
+                else "secondary"
+            ),
+            width="stretch",
+        ):
+            st.session_state["nav_page_enterprise"] = nav_page
+            st.rerun()
+    page = str(st.session_state["nav_page_enterprise"])
     st.divider()
     st.text_input(
         "Your name (approver)",
@@ -366,19 +446,46 @@ with st.sidebar:
             st.rerun()
     else:
         st.caption("Access gate is off")
-    st.caption("Keep these running: watcher, worker (python -m src.worker), Docker.")
+    worker = check_process("worker", "python -m src.worker", "Background pipeline worker")
+    watcher = check_process(
+        "watcher",
+        "python -m src.watcher.run_watchers",
+        "CSV, Excel, and Postgres watchers",
+    )
+    worker_state = "Active" if worker["ok"] else "Unavailable"
+    watcher_state = "Watching" if watcher["ok"] else "Unavailable"
+    worker_class = "good" if worker["ok"] else "bad"
+    watcher_class = "good" if watcher["ok"] else "bad"
+    st.markdown(
+        '<div class="sidebar-health">'
+        '<div class="sidebar-health-row"><span>Worker status</span>'
+        f'<span class="sidebar-health-value {worker_class}">{worker_state}</span></div>'
+        '<div class="sidebar-health-row"><span>Watcher status</span>'
+        f'<span class="sidebar-health-value {watcher_class}">{watcher_state}</span></div>'
+        "</div>",
+        unsafe_allow_html=True,
+    )
 
 approver = (st.session_state.get("approver_name") or "").strip()
+render_page_header(page, approver)
 
-render_health()
-
-if page == "Inbox":
-    render_inbox_page(approver)
-elif page == "Sources":
+if page == "Overview":
+    render_overview()
+elif page == "Data Sources":
     render_sources_page()
-elif page == "Processing":
-    render_processing_page()
-elif page == "Reports":
-    render_reports_page(approver)
-elif page == "Ask data":
+elif page == "Inbox":
+    render_inbox_page(approver)
+elif page == "Pipeline Runs":
+    runs_tab, approval_tab = st.tabs(["Pipeline Runs", "Final Approval"])
+    with runs_tab:
+        render_processing_page()
+    with approval_tab:
+        render_reports_page(approver)
+elif page == "Data Warehouse":
+    render_warehouse_page()
+elif page == "Ask Your Data":
     render_ask_page()
+elif page == "Audit Logs":
+    render_audit_page()
+elif page == "Settings":
+    render_settings_page(approver)

@@ -42,8 +42,14 @@ def get_source_admin_engine() -> Engine:
     host = os.getenv("SOURCE_DB_HOST", "localhost")
     port = os.getenv("SOURCE_DB_PORT", "5433")
     database = os.getenv("SOURCE_DB_NAME", "source_db")
-    username = os.getenv("SOURCE_ADMIN_USER", "postgres")
-    password = os.getenv("SOURCE_ADMIN_PASSWORD") or _require_env("WAREHOUSE_PASSWORD")
+    source_user = os.getenv("SOURCE_DB_USER", "source_user")
+    username = os.getenv("SOURCE_ADMIN_USER") or "postgres"
+    password = os.getenv("SOURCE_ADMIN_PASSWORD")
+    if not password:
+        password_name = (
+            "SOURCE_DB_PASSWORD" if username == source_user else "WAREHOUSE_PASSWORD"
+        )
+        password = _require_env(password_name)
     url = (
         f"postgresql+psycopg2://{quote_plus(username)}:{quote_plus(password)}"
         f"@{host}:{port}/{database}"
@@ -54,7 +60,10 @@ def get_source_admin_engine() -> Engine:
 def get_warehouse_engine() -> Engine:
     """Engine for the warehouse Postgres (audit/warehouse writes as etl_loader)."""
     password = _require_env("LOADER_PASSWORD")
-    url = f"postgresql+psycopg2://etl_loader:{password}@localhost:5432/warehouse"
+    url = (
+        f"postgresql+psycopg2://etl_loader:{quote_plus(password)}"
+        "@localhost:5432/warehouse"
+    )
     return create_engine(url, future=True)
 
 
