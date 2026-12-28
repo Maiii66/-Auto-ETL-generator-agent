@@ -22,6 +22,29 @@ _SOURCE_STYLES: dict[str, tuple[str, str, str]] = {
     "postgres": ("#E0E7FF", "#1E3A8A", "Postgres"),
 }
 
+STATUS_LABELS: dict[str, str] = {
+    "new": "New",
+    "started": "Queued",
+    "profiling": "Profiling",
+    "profiled": "Profiled",
+    "coding": "Writing code",
+    "coded": "Code written",
+    "healing": "Healing",
+    "sandbox_failed": "Sandbox failed",
+    "processing": "Processing",
+    "awaiting_approval": "Awaiting approval",
+    "loaded": "Loaded",
+    "rejected": "Rejected",
+    "failed": "Failed",
+    "needs_help": "Needs help",
+    "load_failed": "Load failed",
+}
+
+
+def status_label(status: str | None) -> str:
+    key = (status or "").strip().lower()
+    return STATUS_LABELS.get(key, key.replace("_", " ").title() or "Unknown")
+
 
 def inject_css() -> None:
     st.markdown(
@@ -173,7 +196,7 @@ def tag_html(source_type: str | None) -> str:
 def status_badge_html(status: str | None) -> str:
     key = (status or "").strip().lower()
     bg, fg = _STATUS_STYLES.get(key, ("#F1F5F9", "#1E293B"))
-    label = key.replace("_", " ") if key else "unknown"
+    label = status_label(key)
     return (
         f'<span class="pill" style="background:{bg};color:{fg};">'
         f"{html.escape(label)}</span>"

@@ -117,6 +117,7 @@ def run_pipeline(run_id: int, max_attempts: int = 3) -> dict[str, Any]:
         "object_name": run["object_name"],
         "row_count": run.get("row_count"),
         "columns": run.get("columns"),
+        "details": run.get("details") or {},
     }
 
     mapping = find_mapping_entry(notification)

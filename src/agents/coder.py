@@ -40,7 +40,8 @@ def _load_run_full(run_id: int) -> dict[str, Any] | None:
     sql = text(
         """
         SELECT r.id AS run_id, r.notification_id, r.status, r.attempt_count, r.profile, r.generated_code,
-               n.source_type, n.source_name, n.object_name, n.row_count, n.columns, n.status AS notification_status
+               n.source_type, n.source_name, n.object_name, n.row_count, n.columns, n.details,
+               n.status AS notification_status
         FROM audit.runs r
         JOIN audit.notifications n ON n.id = r.notification_id
         WHERE r.id = :run_id
@@ -49,7 +50,11 @@ def _load_run_full(run_id: int) -> dict[str, Any] | None:
     engine = get_warehouse_engine()
     with engine.connect() as conn:
         row = conn.execute(sql, {"run_id": run_id}).mappings().first()
-    return dict(row) if row else None
+    if not row:
+        return None
+    result = dict(row)
+    result["details"] = _parse_details(result.get("details"))
+    return result
 
 
 def _select_run_id(explicit_run_id: int | None) -> int:
@@ -77,7 +82,18 @@ def _json_load_maybe(value: Any) -> Any:
             return json.loads(value)
         except Exception:
             return value
-    return value
+
+
+def _parse_details(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+    return {}
 
 
 def _sample_rows(df: pd.DataFrame, n: int = 5) -> list[dict[str, Any]]:
@@ -145,6 +161,7 @@ def generate_code(run_id: int, previous_code: str | None = None, error_feedback:
         "object_name": run["object_name"],
         "row_count": run.get("row_count"),
         "columns": run.get("columns"),
+        "details": run.get("details") or {},
     }
     mapping_entry = find_mapping_entry(notification)
     if not mapping_entry:

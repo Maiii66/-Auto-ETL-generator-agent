@@ -4,7 +4,7 @@ import fnmatch
 
 import pandas as pd
 
-from src.filetypes import is_supported, match_name, read_table
+from src.filetypes import is_supported, list_sheets, match_name, read_table
 
 
 def test_reads_utf8_csv_as_strings_and_preserves_empty_cells(tmp_path):
@@ -52,3 +52,14 @@ def test_excel_filename_matches_csv_mapping_pattern():
 
 def test_rejects_unsupported_extension():
     assert not is_supported("source.txt")
+
+
+def test_lists_and_reads_named_excel_sheet(tmp_path):
+    path = tmp_path / "workbook.xlsx"
+    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        pd.DataFrame({"name": ["A"]}).to_excel(writer, sheet_name="First", index=False)
+        pd.DataFrame({"value": ["7"]}).to_excel(writer, sheet_name="Second", index=False)
+
+    assert list_sheets(path) == ["First", "Second"]
+    frame = read_table(path, sheet="Second")
+    assert frame.to_dict(orient="records") == [{"value": "7"}]

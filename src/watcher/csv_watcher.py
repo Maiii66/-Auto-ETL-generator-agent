@@ -17,6 +17,7 @@ from src.filetypes import (
     is_temp_file,
     match_name,
     read_table,
+    snapshot_file,
     source_type_for,
 )
 from src.watcher.notify import create_notification
@@ -137,6 +138,11 @@ def process_csv_file(
         return
 
     source_name = _match_source_name(path.name, mappings)
+    try:
+        snapshot_path = snapshot_file(path, fingerprint)
+    except Exception as exc:
+        print(f"ERROR snapshotting {label} {path.name}: {type(exc).__name__}: {exc}")
+        return
     create_notification(
         source_type=source_type,
         source_name=source_name,
@@ -144,6 +150,7 @@ def process_csv_file(
         fingerprint=fingerprint,
         row_count=row_count,
         columns=columns,
+        details={"snapshot_path": str(snapshot_path)},
     )
     if seen is not None:
         seen.add(key)

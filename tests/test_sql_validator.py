@@ -18,6 +18,13 @@ ALLOWED_TABLES = {
 ALLOWED_BY_DEPARTMENT = {
     "it": {"core.applications", "it.assignments", "it.employees_masked"},
     "sales": {"core.applications", "sales.app_performance", "sales.app_feedback"},
+    "general": {
+        "core.applications",
+        "it.assignments",
+        "it.employees_masked",
+        "sales.app_performance",
+        "sales.app_feedback",
+    },
 }
 
 
@@ -130,7 +137,7 @@ def test_evaluation_questions_have_expected_department_queries():
     questions_path = Path(__file__).resolve().parents[1] / "eval" / "questions.yaml"
     questions = yaml.safe_load(questions_path.read_text(encoding="utf-8"))
 
-    assert Counter(item["department"] for item in questions) == {"it": 12, "sales": 12}
+    assert Counter(item["department"] for item in questions) == {"it": 12, "sales": 12, "general": 6}
     assert sum(item["expected_sql"] is None for item in questions) >= 3
 
     for item in questions:
@@ -141,3 +148,28 @@ def test_evaluation_questions_have_expected_department_queries():
             ALLOWED_BY_DEPARTMENT[item["department"]],
         )
         assert ok, f"{item['department']} expected query was rejected: {error}"
+
+
+def test_general_department_rejects_raw_employees_and_accepts_masked_and_sales():
+    general = ALLOWED_BY_DEPARTMENT["general"]
+
+    raw_ok, _, raw_error = validate_sql(
+        "SELECT email FROM it.employees",
+        general,
+    )
+    assert not raw_ok
+    assert "it.employees" in (raw_error or "")
+
+    masked_ok, _, masked_error = validate_sql(
+        "SELECT employee_id, email FROM it.employees_masked",
+        general,
+    )
+    assert masked_ok
+    assert masked_error is None
+
+    feedback_ok, _, feedback_error = validate_sql(
+        "SELECT comment, sentiment FROM sales.app_feedback",
+        general,
+    )
+    assert feedback_ok
+    assert feedback_error is None

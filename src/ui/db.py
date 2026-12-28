@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from typing import Any
 
+import streamlit as st
 from sqlalchemy import text
 
 from src.config import get_warehouse_engine
 
 
+@st.cache_data(ttl=4)
 def list_notifications() -> list[dict[str, Any]]:
     engine = get_warehouse_engine()
     sql = text(
@@ -20,6 +22,9 @@ def list_notifications() -> list[dict[str, Any]]:
             fingerprint,
             row_count,
             columns,
+            details,
+            target_override,
+            suggested_target,
             status,
             received_at,
             started_at
@@ -29,9 +34,22 @@ def list_notifications() -> list[dict[str, Any]]:
     )
     with engine.connect() as conn:
         rows = conn.execute(sql).mappings().all()
-    return [dict(row) for row in rows]
+    out = []
+    for row in rows:
+        item = dict(row)
+        for key in ("details", "suggested_target"):
+            value = item.get(key)
+            if isinstance(value, str):
+                try:
+                    import json
+                    item[key] = json.loads(value)
+                except Exception:
+                    item[key] = {}
+        out.append(item)
+    return out
 
 
+@st.cache_data(ttl=4)
 def count_new() -> int:
     engine = get_warehouse_engine()
     sql = text("SELECT COUNT(*) FROM audit.notifications WHERE status = 'new'")
@@ -69,6 +87,53 @@ def start_processing(notification_id: int, approver: str) -> bool:
             {"notification_id": notification_id},
         ).scalar_one()
 
+        conn.execute(
+            text(
+                """
+                INSERT INTO audit.approvals (run_id, stage, decision, approved_by)
+                VALUES (:run_id, 'start', 'approved', :approved_by)
+                """
+            ),
+            {"run_id": run_id, "approved_by": approver},
+        )
+    return True
+
+
+def use_target_and_start(
+    notification_id: int,
+    approver: str,
+    target_table: str,
+) -> bool:
+    from src.agents.suggest import allowed_targets
+
+    if target_table not in allowed_targets():
+        return False
+    engine = get_warehouse_engine()
+    with engine.begin() as conn:
+        notif = conn.execute(
+            text(
+                """
+                UPDATE audit.notifications
+                SET status='started', started_at=now(),
+                    target_override=:target
+                WHERE id=:id AND status='new'
+                RETURNING id
+                """
+            ),
+            {"id": notification_id, "target": target_table},
+        ).first()
+        if notif is None:
+            return False
+        run_id = conn.execute(
+            text(
+                """
+                INSERT INTO audit.runs (notification_id, status)
+                VALUES (:notification_id, 'started')
+                RETURNING id
+                """
+            ),
+            {"notification_id": notification_id},
+        ).scalar_one()
         conn.execute(
             text(
                 """

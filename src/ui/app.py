@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sys
+import hmac
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,7 +16,13 @@ if str(PROJECT_ROOT) not in sys.path:
 import streamlit as st
 
 from src.ui.ask_page import render_ask_page
-from src.ui.db import count_new, dismiss, list_notifications, start_processing
+from src.ui.db import (
+    count_new,
+    dismiss,
+    list_notifications,
+    start_processing,
+    use_target_and_start,
+)
 from src.ui.ask_page import render_ask_page
 from src.ui.sources_page import render_sources_page
 from src.ui.pipeline_pages import (
@@ -25,10 +33,26 @@ from src.ui.pipeline_pages import (
     render_reports_page,
 )
 from src.ui.styles import inject_css, status_badge_html, tag_html
+from src.agents.suggest import allowed_targets, suggest_target
 
 st.set_page_config(layout="wide", page_title="Auto ETL Agent")
 inject_css()
 inject_extra_css()
+
+ui_password = os.getenv("UI_PASSWORD", "").strip()
+if "authed" not in st.session_state:
+    st.session_state["authed"] = not bool(ui_password)
+if ui_password and not st.session_state["authed"]:
+    st.title("Sign in")
+    with st.form("access_gate"):
+        password = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Enter")
+    if submitted:
+        if hmac.compare_digest(password, ui_password):
+            st.session_state["authed"] = True
+            st.rerun()
+        st.error("Incorrect password. Ask the demo owner for the access password.")
+    st.stop()
 
 if "approver_name" not in st.session_state:
     st.session_state["approver_name"] = ""
@@ -122,6 +146,12 @@ def _render_notification_card(notification: dict[str, Any], approver_name: str) 
         top_left, top_right = st.columns([5, 1])
         with top_left:
             st.markdown(tag_html(notification.get("source_type")), unsafe_allow_html=True)
+            details = notification.get("details")
+            if isinstance(details, dict) and details.get("kind") == "connected_excel":
+                st.markdown(
+                    '<span class="pill" style="background:#FFEDD5;color:#7C2D12;">Changed in Excel</span>',
+                    unsafe_allow_html=True,
+                )
             st.markdown(f'<div class="card-title">{_escape(display_name)}</div>', unsafe_allow_html=True)
             if (notification.get("source_type") or "").lower() != "postgres" and source_name:
                 st.markdown(
@@ -154,7 +184,62 @@ def _render_notification_card(notification: dict[str, Any], approver_name: str) 
             else:
                 st.caption("No column information.")
 
+        details = notification.get("details")
+        if isinstance(details, dict) and details.get("kind") == "connected_excel":
+            summary = details.get("summary") or {}
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Added", summary.get("added", 0))
+            c2.metric("Changed", summary.get("changed", 0))
+            c3.metric("Removed", summary.get("removed", 0))
+            c4.metric("Unchanged", summary.get("unchanged", 0))
+            changes = details.get("changes") or []
+            if changes:
+                with st.expander("What changed in your Excel"):
+                    st.dataframe(changes, width="stretch", hide_index=True)
+            st.caption("Deletions are shown but are not removed from the warehouse.")
+        if isinstance(details, dict) and details.get("snapshot_path"):
+            st.caption("Snapshot saved")
+
         if status == "new":
+            if source_name == "unmapped" or not source_name:
+                st.markdown("**Unrecognized file**")
+                with st.expander("Choose where this data goes"):
+                    if st.button("Ask AI to suggest a table", key=f"suggest_{nid}"):
+                        try:
+                            st.session_state[f"suggested_{nid}"] = suggest_target(nid)
+                        except Exception as exc:
+                            st.error(f"Could not ask for a suggestion: {type(exc).__name__}: {exc}")
+                    suggestion = st.session_state.get(f"suggested_{nid}")
+                    if isinstance(suggestion, dict):
+                        st.write(suggestion.get("summary", ""))
+                        ranking = suggestion.get("ranking") or []
+                        if ranking:
+                            st.dataframe(ranking, width="stretch", hide_index=True)
+                        if suggestion.get("best") is None:
+                            st.warning(
+                                "No existing table is a good match; this version does not create new tables."
+                            )
+                    targets = allowed_targets()
+                    chosen = st.selectbox(
+                        "Existing target table",
+                        targets,
+                        key=f"target_{nid}",
+                    )
+                    if st.button(
+                        "Use this table and start processing",
+                        key=f"target_start_{nid}",
+                        type="primary",
+                        disabled=not bool(approver_name),
+                    ):
+                        if use_target_and_start(nid, approver_name, chosen):
+                            st.toast(f"Notification #{nid} started.")
+                            st.success(
+                                f"Notification #{nid} marked as started. "
+                                "Follow it on the Processing page."
+                            )
+                        else:
+                            st.warning("The target was invalid or the notification was already handled.")
+                        st.rerun()
             if not approver_name:
                 st.warning("Enter your name in the sidebar to approve or dismiss.", icon="⚠️")
             b1, b2, _spacer = st.columns([1, 1, 4])
@@ -167,7 +252,11 @@ def _render_notification_card(notification: dict[str, Any], approver_name: str) 
                 ):
                     ok = start_processing(int(nid), approver_name)
                     if ok:
-                        st.success(f"Notification #{nid} marked as started.")
+                        st.toast(f"Notification #{nid} started.")
+                        st.success(
+                            f"Notification #{nid} marked as started. "
+                            "Follow it on the Processing page."
+                        )
                     else:
                         st.warning(f"Notification #{nid} was already handled.")
                     st.rerun()
@@ -205,8 +294,18 @@ def _inbox_list(approver_name: str) -> None:
             unsafe_allow_html=True,
         )
         return
-    for notification in notifications:
-        _render_notification_card(notification, approver_name)
+    needs_action = [n for n in notifications if str(n.get("status") or "") == "new"]
+    earlier = [n for n in notifications if str(n.get("status") or "") != "new"]
+    st.subheader(f"Needs your action ({len(needs_action)})")
+    if needs_action:
+        for notification in needs_action:
+            _render_notification_card(notification, approver_name)
+    else:
+        st.caption("No new notifications need your action.")
+    if earlier:
+        st.subheader("Earlier")
+        for notification in earlier:
+            _render_notification_card(notification, approver_name)
 
 
 def render_inbox_page(approver_name: str) -> None:
@@ -260,6 +359,13 @@ with st.sidebar:
         key="approver_name",
         placeholder="Enter your name",
     )
+    st.caption("Your approver name is stored in the audit log.")
+    if ui_password:
+        if st.button("Log out"):
+            st.session_state["authed"] = False
+            st.rerun()
+    else:
+        st.caption("Access gate is off")
     st.caption("Keep these running: watcher, worker (python -m src.worker), Docker.")
 
 approver = (st.session_state.get("approver_name") or "").strip()

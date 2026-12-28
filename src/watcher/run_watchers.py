@@ -10,6 +10,7 @@ from src.config import INCOMING_DIR
 from src.heartbeat import beat
 from src.watcher.csv_watcher import start_csv_watcher
 from src.watcher.pg_watcher import DEFAULT_INTERVAL_SECONDS, DEFAULT_TABLES, run_pg_watcher
+from src.watcher.excel_watcher import run_excel_watcher
 
 
 def main() -> None:
@@ -40,6 +41,13 @@ def main() -> None:
         daemon=True,
     )
     pg_thread.start()
+    excel_thread = threading.Thread(
+        target=run_excel_watcher,
+        kwargs={"stop_event": stop_event},
+        name="excel-watcher",
+        daemon=True,
+    )
+    excel_thread.start()
 
     print("Watchers running. Press Ctrl+C to stop.")
     last_beat = 0.0
@@ -56,6 +64,7 @@ def main() -> None:
         observer.stop()
         observer.join(timeout=5)
         pg_thread.join(timeout=5)
+        excel_thread.join(timeout=5)
         print("Watchers stopped.")
 
 

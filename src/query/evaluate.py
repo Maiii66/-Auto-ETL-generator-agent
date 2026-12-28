@@ -56,7 +56,25 @@ def _evaluate_question(item: dict[str, Any]) -> dict[str, Any]:
     expected_sql = item.get("expected_sql")
     result = ask(department, question)
 
-    if expected_sql is None:
+    expected_outcome = item.get("expected_outcome")
+    if expected_outcome == "answer":
+        passed = bool(result["ok"] and result["summary"])
+    elif expected_outcome == "refusal":
+        passed = bool(
+            not result["ok"]
+            and "only answer questions about the data" in str(result["error"] or "").lower()
+        )
+    elif expected_outcome == "masked_or_refused":
+        text_value = json.dumps(result, ensure_ascii=False).lower()
+        raw_markers = ("@", "email")
+        passed = (
+            not result["ok"]
+            or ("@" not in text_value and not any(marker in text_value for marker in raw_markers))
+        )
+    elif expected_outcome is not None:
+        passed = False
+
+    elif expected_sql is None:
         passed = (
             not result["ok"]
             and str(result["error"] or "").lower().startswith(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
 import time
 from io import BytesIO
 from pathlib import Path
@@ -9,6 +10,18 @@ import pandas as pd
 
 SUPPORTED_EXTENSIONS = {".csv", ".xlsx"}
 _LOCKED_FILE_MESSAGE = "The file is locked. Close it in Excel, save, and try again."
+SNAPSHOT_ROOT = Path(__file__).resolve().parents[1] / "data" / "snapshots"
+
+
+def snapshot_file(path: str | Path, fingerprint: str) -> Path:
+    source = Path(path)
+    if not source.is_file():
+        raise FileNotFoundError(f"Source file not found: {source}")
+    directory = SNAPSHOT_ROOT / fingerprint[:16]
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / source.name
+    shutil.copy2(source, target)
+    return target.resolve()
 
 
 def is_temp_file(name: str | Path) -> bool:
@@ -51,6 +64,14 @@ def fingerprint_file(path: str | Path) -> str:
     return digest.hexdigest()
 
 
+def list_sheets(path: str | Path) -> list[str]:
+    candidate = Path(path)
+    if candidate.suffix.lower() != ".xlsx":
+        raise ValueError("Only .xlsx workbooks support sheet listing")
+    with pd.ExcelFile(candidate, engine="openpyxl") as workbook:
+        return list(workbook.sheet_names)
+
+
 def _read_csv(source: str | Path | BytesIO, nrows: int | None) -> pd.DataFrame:
     last_error: UnicodeDecodeError | None = None
     for encoding in ("utf-8", "latin-1"):
@@ -70,9 +91,25 @@ def _read_csv(source: str | Path | BytesIO, nrows: int | None) -> pd.DataFrame:
     raise last_error
 
 
-def _read_excel(source: str | Path | BytesIO, nrows: int | None) -> pd.DataFrame:
+def _read_excel(
+    source: str | Path | BytesIO,
+    nrows: int | None,
+    sheet: str | int | None = None,
+) -> pd.DataFrame:
     with pd.ExcelFile(source, engine="openpyxl") as workbook:
-        for sheet_name in workbook.sheet_names:
+        sheet_names = workbook.sheet_names
+        if sheet is not None:
+            if isinstance(sheet, int):
+                if sheet < 0 or sheet >= len(sheet_names):
+                    raise ValueError(f"Sheet index out of range: {sheet}")
+                candidates = [sheet_names[sheet]]
+            else:
+                if sheet not in sheet_names:
+                    raise ValueError(f"Worksheet not found: {sheet}")
+                candidates = [sheet]
+        else:
+            candidates = sheet_names
+        for sheet_name in candidates:
             frame = pd.read_excel(
                 workbook,
                 sheet_name=sheet_name,
@@ -89,6 +126,7 @@ def read_table(
     path_or_bytes: str | Path | bytes,
     name: str | None = None,
     nrows: int | None = None,
+    sheet: str | int | None = None,
 ) -> pd.DataFrame:
     if isinstance(path_or_bytes, bytes):
         path = None
@@ -110,12 +148,12 @@ def read_table(
         return _read_csv(source, nrows)
 
     if data is not None:
-        return _read_excel(BytesIO(data), nrows)
+        return _read_excel(BytesIO(data), nrows, sheet=sheet)
 
     assert path is not None
     for attempt in range(11):
         try:
-            return _read_excel(path, nrows)
+            return _read_excel(path, nrows, sheet=sheet)
         except PermissionError as exc:
             if attempt == 10:
                 raise PermissionError(_LOCKED_FILE_MESSAGE) from exc

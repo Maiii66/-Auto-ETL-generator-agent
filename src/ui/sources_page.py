@@ -18,6 +18,15 @@ from src.filetypes import fingerprint_bytes, fingerprint_file, match_name, read_
 from src.heartbeat import age
 from src.watcher.csv_watcher import _load_csv_mappings, process_csv_file
 from src.watcher.pg_watcher import DEFAULT_TABLES, poll_once
+from src.filetypes import list_sheets
+from src.connectors.excel_connector import (
+    check_source,
+    list_sources,
+    pick_key_column,
+    register_source,
+    remove,
+    set_active,
+)
 
 _SOURCE_TABLES = ("applications", "employees", "assignments")
 _WAREHOUSE_TABLES = (
@@ -60,7 +69,7 @@ def _short_error(exc: Exception) -> str:
     if "connection refused" in low:
         return (
             "Connection refused: the database container is not running. "
-            "Start Docker Desktop and run docker compose up -d"
+            "Start the configured HR Postgres service or verify SOURCE_DB_HOST/SOURCE_DB_PORT"
         )
     if "password authentication failed" in low:
         return "Wrong password. Check the password in .env"
@@ -99,14 +108,17 @@ def _check_db(get_engine: Any, tables: tuple[str, ...], qualified: bool) -> dict
             engine.dispose()
 
 
+@st.cache_data(ttl=4)
 def check_source_db() -> dict[str, Any]:
     return _check_db(get_source_engine, _SOURCE_TABLES, qualified=False)
 
 
+@st.cache_data(ttl=4)
 def check_warehouse() -> dict[str, Any]:
     return _check_db(get_warehouse_engine, _WAREHOUSE_TABLES, qualified=True)
 
 
+@st.cache_data(ttl=4)
 def check_sandbox() -> dict[str, Any]:
     start = time.perf_counter()
     try:
@@ -319,6 +331,9 @@ def _render_upload_tab() -> None:
             else:
                 messages.append(("error", f"{name} could not be registered in the Inbox."))
         st.session_state["sources_flash"] = messages
+        for kind, message in messages:
+            if kind == "success":
+                st.toast(message)
         st.session_state["upload_nonce"] = nonce + 1
         st.rerun()
 
@@ -385,6 +400,93 @@ def _render_postgres_tab() -> None:
             st.info("No changes since the last check.")
 
 
+def _render_excel_connections_tab() -> None:
+    st.caption(
+        "In File Explorer hold Shift, right-click the workbook, choose Copy as path, "
+        "then remove the quotes."
+    )
+    path_text = st.text_input("Workbook path")
+    sheets: list[str] = []
+    if path_text:
+        try:
+            sheets = list_sheets(Path(path_text).expanduser().resolve())
+        except Exception as exc:
+            st.warning(f"Could not read workbook sheets: {type(exc).__name__}: {exc}")
+    sheet = st.selectbox("Sheet", sheets) if sheets else None
+    target_table = st.selectbox(
+        "Target table",
+        [
+            "core.applications",
+            "it.employees",
+            "it.assignments",
+            "sales.app_performance",
+            "sales.app_feedback",
+        ],
+    )
+    key_column = None
+    if path_text and sheet:
+        try:
+            frame = read_table(Path(path_text), sheet=sheet)
+            guessed = pick_key_column(frame)
+            key_column = st.selectbox(
+                "Key column",
+                [None] + list(frame.columns),
+                index=(list(frame.columns).index(guessed) + 1 if guessed in frame.columns else 0),
+                format_func=lambda value: "None (row position)" if value is None else str(value),
+            )
+            st.dataframe(frame.head(5), width="stretch")
+        except Exception as exc:
+            st.error(f"Could not preview the sheet: {type(exc).__name__}: {exc}")
+    if st.button("Connect workbook", type="primary", disabled=not (path_text and sheet)):
+        try:
+            source_id = register_source(
+                name=Path(path_text).stem,
+                path=path_text,
+                sheet_name=str(sheet),
+                target_table=target_table,
+                key_column=key_column,
+            )
+            st.success(f"Connected workbook #{source_id}.")
+        except Exception as exc:
+            st.error(f"Could not connect workbook: {type(exc).__name__}: {exc}")
+
+    st.subheader("Connected workbooks")
+    try:
+        sources = list_sources()
+    except Exception as exc:
+        st.error(f"Could not load connected workbooks: {type(exc).__name__}: {exc}")
+        return
+    if not sources:
+        st.info("No workbooks are connected.")
+        return
+    for source in sources:
+        with st.container(border=True):
+            st.markdown(f"**{_esc(source['name'])}**")
+            st.caption(f"{source['path']} / {source['sheet_name']}")
+            chip = "Watching" if source["active"] else "Paused"
+            st.caption(f"{chip} · Last checked: {source['last_checked'] or 'never'}")
+            if source["last_error"]:
+                st.error(source["last_error"])
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                if st.button("Check now", key=f"excel_check_{source['id']}"):
+                    result = check_source(source, force=True)
+                    if result["state"] == "changed":
+                        st.success("A changed Excel snapshot was registered.")
+                    elif result["state"] == "unchanged":
+                        st.info("No change detected.")
+                    else:
+                        st.error(str(result["detail"]))
+            with c2:
+                if st.button("Pause" if source["active"] else "Resume", key=f"excel_toggle_{source['id']}"):
+                    set_active(int(source["id"]), not bool(source["active"]))
+                    st.rerun()
+            with c3:
+                if st.button("Disconnect", key=f"excel_remove_{source['id']}"):
+                    remove(int(source["id"]))
+                    st.rerun()
+
+
 def render_sources_page() -> None:
     st.title("Sources")
     st.caption("Upload CSV or Excel files, check live connections, and poll the HR Postgres source.")
@@ -399,8 +501,12 @@ def render_sources_page() -> None:
     st.subheader("Connections")
     render_connections()
     st.subheader("Add data")
-    upload_tab, postgres_tab = st.tabs(["Upload files", "Postgres source"])
+    upload_tab, postgres_tab, excel_tab = st.tabs(
+        ["Upload files", "Postgres source", "Connected Excel workbooks"]
+    )
     with upload_tab:
         _render_upload_tab()
     with postgres_tab:
         _render_postgres_tab()
+    with excel_tab:
+        _render_excel_connections_tab()

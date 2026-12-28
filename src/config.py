@@ -26,7 +26,28 @@ def _require_env(name: str) -> str:
 def get_source_engine() -> Engine:
     """Engine for the HR source Postgres (source_db, read-only use)."""
     password = _require_env("SOURCE_DB_PASSWORD")
-    url = f"postgresql+psycopg2://source_user:{password}@localhost:5433/source_db"
+    host = os.getenv("SOURCE_DB_HOST", "localhost")
+    port = os.getenv("SOURCE_DB_PORT", "5433")
+    database = os.getenv("SOURCE_DB_NAME", "source_db")
+    username = os.getenv("SOURCE_DB_USER", "source_user")
+    url = (
+        f"postgresql+psycopg2://{quote_plus(username)}:{quote_plus(password)}"
+        f"@{host}:{port}/{database}"
+    )
+    return create_engine(url, future=True)
+
+
+def get_source_admin_engine() -> Engine:
+    """Engine for provisioning the local HR source database."""
+    host = os.getenv("SOURCE_DB_HOST", "localhost")
+    port = os.getenv("SOURCE_DB_PORT", "5433")
+    database = os.getenv("SOURCE_DB_NAME", "source_db")
+    username = os.getenv("SOURCE_ADMIN_USER", "postgres")
+    password = os.getenv("SOURCE_ADMIN_PASSWORD") or _require_env("WAREHOUSE_PASSWORD")
+    url = (
+        f"postgresql+psycopg2://{quote_plus(username)}:{quote_plus(password)}"
+        f"@{host}:{port}/{database}"
+    )
     return create_engine(url, future=True)
 
 
@@ -42,9 +63,10 @@ def get_reader_engine(department: str) -> Engine:
     readers = {
         "it": ("it_reader", "IT_READER_PASSWORD"),
         "sales": ("sales_reader", "SALES_READER_PASSWORD"),
+        "general": ("general_reader", "GENERAL_READER_PASSWORD"),
     }
     if department not in readers:
-        raise ValueError("Department must be 'it' or 'sales'.")
+        raise ValueError("Department must be 'it', 'sales', or 'general'.")
     username, env_name = readers[department]
     password = quote_plus(_require_env(env_name))
     url = f"postgresql+psycopg2://{username}:{password}@localhost:5432/warehouse"

@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
+import pandas as pd
 from sqlalchemy import text
 
 from src.config import get_source_engine
+from src.filetypes import SNAPSHOT_ROOT
 from src.watcher.notify import create_notification
 
 DEFAULT_TABLES = ["applications", "employees", "assignments"]
@@ -62,6 +65,32 @@ def check_table(
         return
     if last_seen is not None:
         last_seen[table_name] = fingerprint
+    snapshot_dir = SNAPSHOT_ROOT / fingerprint[:16]
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    snapshot_path = snapshot_dir / f"{table_name}.csv"
+    try:
+        engine = get_source_engine()
+        with engine.connect() as conn:
+            chunks = pd.read_sql_query(
+                text(f'SELECT * FROM public."{table_name}"'),
+                conn,
+                chunksize=5000,
+            )
+            first = True
+            for chunk in chunks:
+                chunk.astype(str).to_csv(
+                    snapshot_path,
+                    index=False,
+                    mode="w" if first else "a",
+                    header=first,
+                )
+                first = False
+            if first:
+                pd.DataFrame(columns=columns).to_csv(snapshot_path, index=False)
+    except Exception as exc:
+        print(f"ERROR snapshotting postgres table {table_name}: {type(exc).__name__}: {exc}")
+        return
+
     create_notification(
         source_type="postgres",
         source_name=source_name,
@@ -69,6 +98,7 @@ def check_table(
         fingerprint=fingerprint,
         row_count=row_count,
         columns=columns,
+        details={"snapshot_path": str(snapshot_path.resolve())},
     )
 
 

@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pandas as pd
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+
+from src.config import get_source_engine
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAYSTORE_DIR = ROOT / "data" / "raw" / "playstore"
@@ -28,12 +30,7 @@ FEEDBACK_LIMIT = 3000
 
 def get_engine():
     load_dotenv(ROOT / ".env")
-    password = os.getenv("SOURCE_DB_PASSWORD")
-    if not password:
-        print("SOURCE_DB_PASSWORD is not set. Add it to .env (not printed) and retry.")
-        sys.exit(1)
-    url = f"postgresql+psycopg2://source_user:{password}@localhost:5433/source_db"
-    return create_engine(url, future=True)
+    return get_source_engine()
 
 
 def load_company_app_names() -> set[str]:
