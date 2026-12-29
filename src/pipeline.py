@@ -128,6 +128,7 @@ def run_pipeline(
         "row_count": run.get("row_count"),
         "columns": run.get("columns"),
         "details": run.get("details") or {},
+        "target_override": run.get("target_override"),
     }
 
     mapping = find_mapping_entry(notification)

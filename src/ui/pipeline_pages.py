@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from src.config import get_warehouse_engine
 from src.heartbeat import age
+from src.ui.db import dismiss_run
 
 
 # -------------------------
@@ -212,6 +213,8 @@ def list_runs(limit: int = 15) -> list[dict[str, Any]]:
             n.source_type,
             n.source_name,
             n.object_name,
+            n.details,
+            n.target_override,
             n.row_count AS notification_row_count,
             n.status AS notification_status
         FROM audit.runs r
@@ -353,8 +356,12 @@ def explain(run: dict[str, Any]) -> tuple[str, str, list[str]]:
         hints.append(r"Build the sandbox image: docker build -t etl-sandbox docker\sandbox")
     if "foreign key" in low:
         hints.append("Load parent tables first: applications, employees, assignments, then the file sources.")
-    if "no mapping" in low or (status == "needs_help" and err.get("reason")):
-        hints.append("Add the source to config/source_mapping.yaml.")
+    if "source file not found and no snapshot exists" in low:
+        hints.append(
+            "This run started before snapshots existed. Dismiss it and upload the file again."
+        )
+    elif "no mapping" in low or (status == "needs_help" and err.get("reason")):
+        hints.append("Open the Inbox and choose where this file goes.")
     if "on conflict" in low or "duplicate key" in low:
         hints.append("Key conflict: send the error to the developer.")
     # dedupe while preserving order
@@ -484,6 +491,7 @@ def _render_problem_block(
     run: dict[str, Any],
     *,
     show_retry: bool = True,
+    show_dismiss: bool = True,
     key_prefix: str = "run",
 ) -> None:
     status = str(run.get("status") or "")
@@ -498,10 +506,10 @@ def _render_problem_block(
         st.info(h)
     with st.expander("Technical details"):
         st.code(detail or "(no detail)")
-    if show_retry and status in {"failed", "needs_help", "load_failed"}:
-        # hide Retry for needs_help runs that have a "reason" key (no-mapping case)
-        if status == "needs_help" and err.get("reason"):
-            return
+    retry_allowed = show_retry and status in {"failed", "needs_help", "load_failed"}
+    if status == "needs_help" and err.get("reason"):
+        retry_allowed = False
+    if retry_allowed:
         if st.button("Retry", key=f"retry_{key_prefix}_{run.get('id')}"):
             ok = False
             try:
@@ -513,6 +521,25 @@ def _render_problem_block(
                 st.success("Run queued for retry.")
             else:
                 st.warning("Run could not be retried (status changed or not retryable).")
+            st.rerun()
+    if show_dismiss and status in {"failed", "needs_help", "load_failed"}:
+        approver = str(st.session_state.get("approver_name") or "").strip()
+        if not approver:
+            st.warning("Enter your name in the sidebar to dismiss this run.")
+        if st.button(
+            "Dismiss",
+            key=f"dismiss_{key_prefix}_{run.get('id')}",
+            disabled=not bool(approver),
+        ):
+            try:
+                dismissed = dismiss_run(int(run["id"]), approver)
+            except Exception as exc:
+                st.error(f"Dismiss failed: {type(exc).__name__}: {exc}")
+                return
+            if dismissed:
+                st.success("Run dismissed and recorded in the audit log.")
+            else:
+                st.warning("Run could not be dismissed (status changed or not dismissible).")
             st.rerun()
 
 
@@ -595,6 +622,8 @@ def _target_for_run(run: dict[str, Any]) -> str:
         "source_type": run.get("source_type"),
         "source_name": run.get("source_name"),
         "object_name": run.get("object_name"),
+        "details": run.get("details") or {},
+        "target_override": run.get("target_override"),
     }
     try:
         from src.agents.profiler import find_mapping_entry

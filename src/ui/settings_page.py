@@ -4,6 +4,7 @@ import os
 
 import streamlit as st
 
+from src.config import postgres_source_enabled
 from src.ui.dashboard import render_connection_card
 from src.ui.sources_page import (
     check_process,
@@ -15,6 +16,8 @@ from src.ui.sources_page import (
 
 def render_settings_page(approver: str) -> None:
     st.title("Settings")
+    if not postgres_source_enabled():
+        st.caption("Sources: CSV and Excel files")
     st.markdown(
         '<div class="section-subtitle">Review access, integration health, and the processes that power AutoETL.</div>',
         unsafe_allow_html=True,
@@ -33,15 +36,19 @@ def render_settings_page(approver: str) -> None:
         )
     with right:
         st.subheader("Configured services")
-        st.markdown(
+        source_description = (
             "- Source PostgreSQL and warehouse PostgreSQL use the existing project configuration.\n"
-            "- Credentials remain in environment configuration and are never shown here.\n"
+            if postgres_source_enabled()
+            else "- PostgreSQL is configured as the warehouse; data sources are files and connected Excel workbooks.\n"
+        )
+        st.markdown(
+            source_description
+            + "- Credentials remain in environment configuration and are never shown here.\n"
             "- CSV uploads and connected Excel workbooks continue to use the existing watcher."
         )
 
     st.subheader("Live service health")
     health = [
-        ("Source PostgreSQL", check_source_db()),
         ("Warehouse PostgreSQL", check_warehouse()),
         ("Docker sandbox", check_sandbox()),
         ("Worker", check_process("worker", "python -m src.worker", "Background pipeline worker")),
@@ -50,10 +57,16 @@ def render_settings_page(approver: str) -> None:
             check_process(
                 "watcher",
                 "python -m src.watcher.run_watchers",
-                "CSV, Excel, and Postgres watchers",
+                (
+                    "CSV, Excel, and Postgres watchers"
+                    if postgres_source_enabled()
+                    else "CSV and Excel watchers"
+                ),
             ),
         ),
     ]
+    if postgres_source_enabled():
+        health.insert(0, ("Source PostgreSQL", check_source_db()))
     for offset in range(0, len(health), 3):
         columns = st.columns(3)
         for column, (title, result) in zip(columns, health[offset : offset + 3]):

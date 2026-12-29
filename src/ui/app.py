@@ -23,6 +23,7 @@ from src.ui.db import (
     start_processing,
     use_target_and_start,
 )
+from src.agents.profiler import find_mapping_entry
 from src.ui.sources_page import check_process, render_sources_page
 from src.ui.pipeline_pages import (
     inject_extra_css,
@@ -245,7 +246,7 @@ def _render_notification_card(notification: dict[str, Any], approver_name: str) 
             st.caption("Snapshot saved")
 
         if status == "new":
-            target_is_unmapped = source_name == "unmapped" or not source_name
+            target_is_unmapped = find_mapping_entry(notification) is None
             target_override_available = "target_override" in notification
             if target_is_unmapped:
                 st.markdown("**Unrecognized file**")
@@ -287,34 +288,32 @@ def _render_notification_card(notification: dict[str, Any], approver_name: str) 
                                 st.toast(f"Notification #{nid} started.")
                                 st.success(
                                     f"Notification #{nid} marked as started. "
-                                    "Follow it on the Pipeline Runs page."
+                                    "Follow it in Pipeline Runs."
                                 )
                             else:
                                 st.warning("The target was invalid or the notification was already handled.")
                             st.rerun()
             if not approver_name:
                 st.warning("Enter your name in the sidebar to approve or dismiss.", icon="⚠️")
-            b1, b2, _ = st.columns([1, 1, 4])
-            with b1:
-                if st.button(
-                    "Start processing",
-                    key=f"start_{nid}",
-                    type="primary",
-                    disabled=(
-                        not bool(approver_name)
-                        or (target_is_unmapped and not target_override_available)
-                    ),
-                ):
-                    ok = start_processing(int(nid), approver_name)
-                    if ok:
-                        st.toast(f"Notification #{nid} started.")
-                        st.success(
-                            f"Notification #{nid} marked as started. "
-                            "Follow it on the Processing page."
-                        )
-                    else:
-                        st.warning(f"Notification #{nid} was already handled.")
-                    st.rerun()
+            if not target_is_unmapped:
+                b1, b2, _ = st.columns([1, 1, 4])
+                with b1:
+                    if st.button(
+                        "Start processing",
+                        key=f"start_{nid}",
+                        type="primary",
+                        disabled=not bool(approver_name),
+                    ):
+                        result = start_processing(int(nid), approver_name)
+                        if result["ok"]:
+                            st.toast(result["message"])
+                            st.success(result["message"])
+                        else:
+                            st.warning(result["message"])
+                        st.rerun()
+            else:
+                b2 = st.columns([1, 4])[0]
+                st.info("Choose where this data goes before starting processing.")
             with b2:
                 if st.button(
                     "Dismiss",

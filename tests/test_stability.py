@@ -13,10 +13,18 @@ from src.pipeline import run_pipeline
 def test_warehouse_engine_encodes_special_characters_in_password(monkeypatch):
     password = "p@ss:/word"
     monkeypatch.setenv("LOADER_PASSWORD", password)
+    monkeypatch.setenv("WAREHOUSE_HOST", "warehouse.example")
+    monkeypatch.setenv("WAREHOUSE_PORT", "5544")
+    monkeypatch.setenv("WAREHOUSE_DB", "demo")
 
     engine = get_warehouse_engine()
     try:
         assert engine.url.password == password
+        assert (engine.url.host, engine.url.port, engine.url.database) == (
+            "warehouse.example",
+            5544,
+            "demo",
+        )
     finally:
         engine.dispose()
 

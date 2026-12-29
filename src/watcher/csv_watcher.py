@@ -65,7 +65,7 @@ def _wait_for_stable_size(path: Path, stable_seconds: float = STABLE_SECONDS) ->
                 pass
         except FileNotFoundError:
             return False
-        except PermissionError:
+        except OSError:
             now = time.monotonic()
             last_size = -1
             stable_since = None

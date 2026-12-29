@@ -23,6 +23,24 @@ def _require_env(name: str) -> str:
     return value
 
 
+def warehouse_target() -> dict[str, str | int]:
+    """Return non-secret warehouse connection settings for display and diagnostics."""
+    return {
+        "host": os.getenv("WAREHOUSE_HOST") or "localhost",
+        "port": int(os.getenv("WAREHOUSE_PORT") or "5432"),
+        "db": os.getenv("WAREHOUSE_DB") or "warehouse",
+    }
+
+
+def postgres_source_enabled() -> bool:
+    """Whether the optional PostgreSQL source connector should run."""
+    return (os.getenv("ENABLE_POSTGRES_SOURCE") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
 def get_source_engine() -> Engine:
     """Engine for the HR source Postgres (source_db, read-only use)."""
     password = _require_env("SOURCE_DB_PASSWORD")
@@ -60,9 +78,10 @@ def get_source_admin_engine() -> Engine:
 def get_warehouse_engine() -> Engine:
     """Engine for the warehouse Postgres (audit/warehouse writes as etl_loader)."""
     password = _require_env("LOADER_PASSWORD")
+    target = warehouse_target()
     url = (
         f"postgresql+psycopg2://etl_loader:{quote_plus(password)}"
-        "@localhost:5432/warehouse"
+        f"@{target['host']}:{target['port']}/{target['db']}"
     )
     return create_engine(url, future=True)
 
@@ -78,7 +97,11 @@ def get_reader_engine(department: str) -> Engine:
         raise ValueError("Department must be 'it', 'sales', or 'general'.")
     username, env_name = readers[department]
     password = quote_plus(_require_env(env_name))
-    url = f"postgresql+psycopg2://{username}:{password}@localhost:5432/warehouse"
+    target = warehouse_target()
+    url = (
+        f"postgresql+psycopg2://{username}:{password}"
+        f"@{target['host']}:{target['port']}/{target['db']}"
+    )
     return create_engine(
         url,
         future=True,

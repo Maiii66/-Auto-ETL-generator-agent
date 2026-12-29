@@ -221,7 +221,11 @@ def _snapshot_dataframe(source_id: int, df: pd.DataFrame) -> Path:
     return path.resolve()
 
 
-def check_source(source: dict[str, Any], force: bool = False) -> dict[str, Any]:
+def check_source(
+    source: dict[str, Any],
+    force: bool = False,
+    notify: bool = True,
+) -> dict[str, Any]:
     source_id = int(source["id"])
     path = Path(str(source["path"]))
     sheet = str(source["sheet_name"] or "")
@@ -259,6 +263,19 @@ def check_source(source: dict[str, Any], force: bool = False) -> dict[str, Any]:
         df = read_table(path, sheet=sheet)
         digest = content_hash(df)
         if not force and source.get("last_content_hash") == digest:
+            engine = get_warehouse_engine()
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        UPDATE audit.connected_sources
+                        SET last_mtime=:mtime, last_checked=now(), last_error=NULL
+                        WHERE id=:id
+                        """
+                    ),
+                    {"mtime": mtime, "id": source_id},
+                )
+            engine.dispose()
             return {"state": "unchanged", "detail": "content unchanged"}
 
         old = pd.DataFrame()
@@ -268,32 +285,33 @@ def check_source(source: dict[str, Any], force: bool = False) -> dict[str, Any]:
         diff = diff_frames(old, df, source.get("key_column"))
         snapshot_path = _snapshot_dataframe(source_id, df)
 
-        EXCEL_VERSIONS.mkdir(parents=True, exist_ok=True)
-        version_dir = EXCEL_VERSIONS / str(source_id)
-        version_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        version_file = version_dir / f"{stamp}.xlsx"
-        shutil.copy2(path, version_file)
+        if notify:
+            EXCEL_VERSIONS.mkdir(parents=True, exist_ok=True)
+            version_dir = EXCEL_VERSIONS / str(source_id)
+            version_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            version_file = version_dir / f"{stamp}.xlsx"
+            shutil.copy2(path, version_file)
 
-        fingerprint = f"excel:{source_id}:{digest}"
-        details = {
-            "kind": "connected_excel",
-            "snapshot_path": str(snapshot_path),
-            "version_file": str(version_file.resolve()),
-            "sheet": sheet,
-            "target_table": str(source["target_table"]),
-            "key_column": source.get("key_column"),
-            **diff,
-        }
-        create_notification(
-            source_type="excel",
-            source_name=str(source["name"]),
-            object_name=f"{path.name} / {sheet}",
-            fingerprint=fingerprint,
-            row_count=len(df),
-            columns=list(df.columns),
-            details=details,
-        )
+            fingerprint = f"excel:{source_id}:{digest}"
+            details = {
+                "kind": "connected_excel",
+                "snapshot_path": str(snapshot_path),
+                "version_file": str(version_file.resolve()),
+                "sheet": sheet,
+                "target_table": str(source["target_table"]),
+                "key_column": source.get("key_column"),
+                **diff,
+            }
+            create_notification(
+                source_type="excel",
+                source_name=str(source["name"]),
+                object_name=f"{path.name} / {sheet}",
+                fingerprint=fingerprint,
+                row_count=len(df),
+                columns=list(df.columns),
+                details=details,
+            )
 
         engine = get_warehouse_engine()
         with engine.begin() as conn:
@@ -302,14 +320,24 @@ def check_source(source: dict[str, Any], force: bool = False) -> dict[str, Any]:
                     """
                     UPDATE audit.connected_sources
                     SET last_content_hash=:digest, last_mtime=:mtime,
-                        last_checked=now(), last_change_at=now(), last_error=NULL
+                        last_checked=now(),
+                        last_change_at=CASE WHEN :notify THEN now() ELSE last_change_at END,
+                        last_error=NULL
                     WHERE id=:id
                     """
                 ),
-                {"digest": digest, "mtime": mtime, "id": source_id},
+                {
+                    "digest": digest,
+                    "mtime": mtime,
+                    "notify": notify,
+                    "id": source_id,
+                },
             )
         engine.dispose()
-        return {"state": "changed", "detail": diff}
+        return {
+            "state": "changed" if notify else "initialized",
+            "detail": diff,
+        }
     except Exception as exc:
         friendly = str(exc).splitlines()[0][:300]
         try:

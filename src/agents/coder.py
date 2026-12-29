@@ -41,6 +41,7 @@ def _load_run_full(run_id: int) -> dict[str, Any] | None:
         """
         SELECT r.id AS run_id, r.notification_id, r.status, r.attempt_count, r.profile, r.generated_code,
                n.source_type, n.source_name, n.object_name, n.row_count, n.columns, n.details,
+               n.target_override,
                n.status AS notification_status
         FROM audit.runs r
         JOIN audit.notifications n ON n.id = r.notification_id

@@ -11,12 +11,19 @@ from pathlib import Path
 from typing import Any
 
 import streamlit as st
+import yaml
 from sqlalchemy import text
 
-from src.config import INCOMING_DIR, get_source_engine, get_warehouse_engine
+from src.config import (
+    INCOMING_DIR,
+    MAPPING_FILE,
+    get_source_engine,
+    get_warehouse_engine,
+    postgres_source_enabled,
+)
 from src.filetypes import fingerprint_bytes, fingerprint_file, match_name, read_table
 from src.heartbeat import age
-from src.ui.db import notification_schema_warnings
+from src.ui.db import notification_schema_warnings, start_processing
 from src.watcher.csv_watcher import _load_csv_mappings, process_csv_file
 from src.watcher.pg_watcher import DEFAULT_TABLES, poll_once
 from src.filetypes import list_sheets
@@ -178,10 +185,12 @@ def _connection_card(title: str, result: dict[str, Any]) -> None:
             st.error(result["error"])
 
 
-@st.fragment(run_every="6s")
-def render_connections() -> None:
-    services = [
-        ("Source Postgres (HR system)", check_source_db()),
+def _connection_services() -> list[tuple[str, dict[str, Any]]]:
+    services = []
+    if postgres_source_enabled():
+        services.append(("Source Postgres (HR system)", check_source_db()))
+    services.extend(
+        [
         ("Warehouse Postgres", check_warehouse()),
         ("Sandbox for AI-written code (Docker)", check_sandbox()),
         (
@@ -193,10 +202,21 @@ def render_connections() -> None:
             check_process(
                 "watcher",
                 "python -m src.watcher.run_watchers",
-                "CSV, Excel, and Postgres watchers",
+                (
+                    "CSV, Excel, and Postgres watchers"
+                    if postgres_source_enabled()
+                    else "CSV and Excel watchers"
+                ),
             ),
         ),
-    ]
+        ]
+    )
+    return services
+
+
+@st.fragment(run_every="6s")
+def render_connections() -> None:
+    services = _connection_services()
     for offset in range(0, len(services), 3):
         columns = st.columns(3)
         for column, (title, result) in zip(columns, services[offset : offset + 3]):
@@ -211,6 +231,29 @@ def _target_table(filename: str, mappings: list[dict[str, Any]]) -> str | None:
         if pattern and fnmatch.fnmatch(mapped_name, str(pattern)) and mapping.get("target_table"):
             return str(mapping["target_table"])
     return None
+
+
+def order_uploads_by_load_order(
+    uploads: list[dict[str, Any]],
+    load_order: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    if load_order is None:
+        if MAPPING_FILE.exists():
+            data = yaml.safe_load(MAPPING_FILE.read_text(encoding="utf-8")) or {}
+            load_order = data.get("load_order", [])
+        else:
+            load_order = []
+    order = {str(target): index for index, target in enumerate(load_order)}
+    return [
+        item
+        for _, item in sorted(
+            enumerate(uploads),
+            key=lambda pair: (
+                order.get(str(pair[1].get("target_table") or ""), len(order)),
+                pair[0],
+            ),
+        )
+    ]
 
 
 def _lookup_notification(fingerprint: str) -> dict[str, Any] | None:
@@ -292,6 +335,7 @@ def _render_upload_tab() -> None:
     )
     uploaded_files = files or []
     mappings = _load_csv_mappings()
+    previews: list[dict[str, Any]] = []
 
     for uploaded in uploaded_files:
         name = uploaded.name
@@ -309,40 +353,116 @@ def _render_upload_tab() -> None:
             m3.metric("Will load into", target_table or "no mapping")
             if target_table is None:
                 st.warning(
-                    "No mapping: this file will reach the Inbox but stop with Needs help. "
-                    "Rename it like app_performance_N.csv/.xlsx or app_feedback_N.csv/.xlsx, "
-                    "or add a mapping to config/source_mapping.yaml."
+                    "No mapping: use Upload only, then choose an existing target in the Inbox, "
+                    "rename the file to match a configured pattern, or add a mapping."
                 )
             st.dataframe(df.head(5), width="stretch")
+        previews.append(
+            {
+                "file": uploaded,
+                "name": name,
+                "data": data,
+                "target_table": target_table,
+            }
+        )
 
-    if st.button(
-        f"Send {len(uploaded_files)} file(s) to Inbox",
-        type="primary",
-        disabled=not uploaded_files,
-    ):
+    mapped_previews = [item for item in previews if item["target_table"]]
+    unmapped_previews = [item for item in previews if not item["target_table"]]
+    approver = str(st.session_state.get("approver_name") or "").strip()
+    if mapped_previews and not approver:
+        st.warning(
+            "Enter your name in the sidebar to enable Upload and start processing."
+        )
+    if unmapped_previews:
+        st.info(
+            "Unrecognized files can only be uploaded to the Inbox. Choose a target there "
+            "before starting them."
+        )
+
+    if mapped_previews:
+        start_col, upload_col = st.columns(2)
+        with start_col:
+            start_clicked = st.button(
+                "Upload and start processing",
+                type="primary",
+                disabled=not approver,
+            )
+        with upload_col:
+            upload_only_clicked = st.button(
+                "Upload only",
+                disabled=not previews,
+            )
+    else:
+        start_clicked = False
+        upload_only_clicked = st.button(
+            "Upload only",
+            disabled=not previews,
+        )
+
+    if start_clicked:
         messages: list[tuple[str, str]] = []
-        for uploaded in uploaded_files:
-            name = uploaded.name
+        for preview in order_uploads_by_load_order(mapped_previews):
+            name = str(preview["name"])
             try:
-                outcome = save_and_register(name, uploaded.getvalue())
+                outcome = save_and_register(name, preview["data"])
+            except Exception as exc:  # noqa: BLE001
+                messages.append(("error", f"{name} failed: {_short_error(exc)}"))
+                continue
+            if outcome["state"] == "failed":
+                messages.append(("error", f"{name} could not be registered in the Inbox."))
+                continue
+            if outcome["state"] == "duplicate" and outcome["status"] != "new":
+                messages.append(
+                    (
+                        "info",
+                        f"{name} already exists as notification #{outcome['id']} "
+                        f"with status {outcome['status']}; it was not started.",
+                    )
+                )
+                continue
+            result = start_processing(int(outcome["id"]), approver)
+            if result["ok"]:
+                message = (
+                    f"{name}: run #{result['run_id']} started. Follow it in Pipeline Runs."
+                )
+                messages.append(("success", message))
+                st.toast(message)
+            else:
+                messages.append(("info", f"{name}: {result['message']}"))
+        if unmapped_previews:
+            messages.append(
+                (
+                    "info",
+                    "Unrecognized files were not started. Use Upload only to send them to the Inbox.",
+                )
+            )
+        st.session_state["sources_flash"] = messages
+        st.session_state["upload_nonce"] = nonce + 1
+        st.rerun()
+    elif upload_only_clicked:
+        messages = []
+        for preview in previews:
+            name = str(preview["name"])
+            try:
+                outcome = save_and_register(name, preview["data"])
             except Exception as exc:  # noqa: BLE001
                 messages.append(("error", f"{name} failed: {_short_error(exc)}"))
                 continue
             if outcome["state"] == "registered":
-                messages.append(("success", f"{name} added to the Inbox (notification #{outcome['id']})"))
+                message = f"{name} added to the Inbox (notification #{outcome['id']})."
+                messages.append(("success", message))
+                st.toast(message)
             elif outcome["state"] == "duplicate":
                 messages.append(
                     (
                         "info",
-                        f"{name} was already sent (notification #{outcome['id']}, status {outcome['status']})",
+                        f"{name} was already sent (notification #{outcome['id']}, "
+                        f"status {outcome['status']}).",
                     )
                 )
             else:
                 messages.append(("error", f"{name} could not be registered in the Inbox."))
         st.session_state["sources_flash"] = messages
-        for kind, message in messages:
-            if kind == "success":
-                st.toast(message)
         st.session_state["upload_nonce"] = nonce + 1
         st.rerun()
 
@@ -410,9 +530,14 @@ def _render_postgres_tab() -> None:
 
 
 def _render_excel_connections_tab() -> None:
+    load_existing = st.checkbox(
+        "Load existing rows now",
+        value=True,
+        help="Create an Inbox notification for the current workbook contents when connecting.",
+    )
     st.caption(
-        "In File Explorer hold Shift, right-click the workbook, choose Copy as path, "
-        "then remove the quotes."
+        "How to connect your Excel file: in File Explorer hold Shift, right-click the workbook, "
+        "choose Copy as path, then remove the quotes."
     )
     path_text = st.text_input("Workbook path")
     sheets: list[str] = []
@@ -456,6 +581,24 @@ def _render_excel_connections_tab() -> None:
                 key_column=key_column,
             )
             st.success(f"Connected workbook #{source_id}.")
+            source = {
+                "id": source_id,
+                "name": Path(path_text).stem,
+                "path": str(Path(path_text).expanduser().resolve()),
+                "sheet_name": str(sheet),
+                "target_table": target_table,
+                "key_column": key_column,
+                "active": True,
+            }
+            result = check_source(source, force=True, notify=load_existing)
+            if result["state"] == "changed":
+                st.success("Existing workbook rows were added to the Inbox.")
+            elif result["state"] == "initialized":
+                st.info("Workbook connected without loading existing rows.")
+            elif result["state"] == "error":
+                st.error(f"Workbook connection saved, but its first check failed: {result['detail']}")
+            else:
+                st.info("No new workbook changes were detected.")
         except Exception as exc:
             st.error(f"Could not connect workbook: {type(exc).__name__}: {exc}")
 
@@ -496,9 +639,20 @@ def _render_excel_connections_tab() -> None:
                     st.rerun()
 
 
+def _source_tab_labels() -> list[str]:
+    labels = ["Upload files"]
+    if postgres_source_enabled():
+        labels.append("Postgres source")
+    labels.append("Connected Excel workbooks")
+    return labels
+
+
 def render_sources_page() -> None:
     st.title("Data Sources")
-    st.caption("Upload CSV or Excel files, check live connections, and poll the HR Postgres source.")
+    if postgres_source_enabled():
+        st.caption("Upload CSV or Excel files, check live connections, and poll the HR Postgres source.")
+    else:
+        st.caption("Sources: CSV and Excel files")
     try:
         for warning in notification_schema_warnings():
             st.warning(warning)
@@ -515,12 +669,18 @@ def render_sources_page() -> None:
     st.subheader("Connections")
     render_connections()
     st.subheader("Add data")
-    upload_tab, postgres_tab, excel_tab = st.tabs(
-        ["Upload files", "Postgres source", "Connected Excel workbooks"]
-    )
-    with upload_tab:
-        _render_upload_tab()
-    with postgres_tab:
-        _render_postgres_tab()
-    with excel_tab:
-        _render_excel_connections_tab()
+    tabs = st.tabs(_source_tab_labels())
+    if postgres_source_enabled():
+        upload_tab, postgres_tab, excel_tab = tabs
+        with upload_tab:
+            _render_upload_tab()
+        with postgres_tab:
+            _render_postgres_tab()
+        with excel_tab:
+            _render_excel_connections_tab()
+    else:
+        upload_tab, excel_tab = tabs
+        with upload_tab:
+            _render_upload_tab()
+        with excel_tab:
+            _render_excel_connections_tab()
