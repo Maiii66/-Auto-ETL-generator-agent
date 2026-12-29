@@ -55,7 +55,7 @@ mappings:
       like "10,000+", "$4.99", "19M", "Varies with device" need cleaning.
 
   - source_type: csv
-    file_pattern: "app_feedback_*.csv"
+    file_pattern: "app_feedback*.csv"
     target_table: sales.app_feedback
     key_columns: [app_id, comment]
     load_mode: insert_ignore

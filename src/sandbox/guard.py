@@ -39,6 +39,17 @@ FORBIDDEN_NAMES = {
 ALLOWED_TO_ATTRS = {"to_datetime", "to_numeric", "to_dict", "to_list"}
 
 
+def _allows_subscript_binop(node: ast.BinOp) -> bool:
+    if isinstance(node.op, (ast.BitAnd, ast.BitOr, ast.BitXor)):
+        return True
+    if isinstance(node.op, (ast.Add, ast.Sub)):
+        return any(
+            isinstance(side, ast.Constant) and type(side.value) is int
+            for side in (node.left, node.right)
+        )
+    return False
+
+
 def check_code(source: str) -> list[str]:
     violations: list[str] = []
     try:
@@ -97,8 +108,10 @@ def check_code(source: str) -> list[str]:
                         )
         if isinstance(node, ast.Subscript):
             sl = node.slice
-            # forbid subscripts that build attribute names dynamically (e.g. obj["__cla" + "ss__"], obj[f"{x}"])
-            if isinstance(sl, (ast.JoinedStr, ast.BinOp)):
+            # forbid subscripts that build attribute names dynamically, except integer index math and boolean masks
+            if isinstance(sl, ast.JoinedStr) or (
+                isinstance(sl, ast.BinOp) and not _allows_subscript_binop(sl)
+            ):
                 violations.append(f"Forbidden dynamic subscript/attribute name construction (line {node.lineno})")
             # also block non-literal dynamic keys used to access dunder/private-like names via subscript
             if isinstance(sl, ast.Constant) and isinstance(sl.value, str) and sl.value.startswith("__"):

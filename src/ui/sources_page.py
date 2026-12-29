@@ -269,6 +269,44 @@ def _lookup_notification(fingerprint: str) -> dict[str, Any] | None:
         engine.dispose()
 
 
+_ACTIVE_STATUSES = {"new", "started", "processing", "awaiting_approval"}
+
+
+def _requeue_notification(fingerprint: str) -> dict[str, Any] | None:
+    """Latest Inbox entry for this content. If it is finished, add a fresh copy to check again."""
+    engine = get_warehouse_engine()
+    try:
+        with engine.begin() as conn:
+            latest = conn.execute(
+                text(
+                    "SELECT id, status FROM audit.notifications "
+                    "WHERE fingerprint = :fp OR fingerprint LIKE :reruns "
+                    "ORDER BY id DESC LIMIT 1"
+                ),
+                {"fp": fingerprint, "reruns": f"{fingerprint}:rerun:%"},
+            ).mappings().first()
+            if latest is None or latest["status"] in _ACTIVE_STATUSES:
+                return dict(latest) if latest else None
+            new_id = conn.execute(
+                text(
+                    """
+                    INSERT INTO audit.notifications
+                        (source_type, source_name, object_name, fingerprint,
+                         row_count, columns, details, status)
+                    SELECT source_type, source_name, object_name, :new_fp,
+                           row_count, columns, details, 'new'
+                    FROM audit.notifications
+                    WHERE id = :id
+                    RETURNING id
+                    """
+                ),
+                {"id": latest["id"], "new_fp": f"{fingerprint}:rerun:{time.time_ns()}"},
+            ).scalar_one()
+        return {"id": new_id, "status": "new", "requeued": True}
+    finally:
+        engine.dispose()
+
+
 def _sanitize_filename(name: str) -> str:
     base = os.path.basename(str(name).replace("\\", "/"))
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base)
@@ -289,10 +327,10 @@ def _different_content(path: Path, fingerprint: str) -> bool:
 
 def save_and_register(name: str, data: bytes) -> dict[str, Any]:
     fingerprint = fingerprint_bytes(data)
-    existing = _lookup_notification(fingerprint)
+    existing = _requeue_notification(fingerprint)
     if existing is not None:
         return {
-            "state": "duplicate",
+            "state": "registered" if existing.get("requeued") else "duplicate",
             "id": existing["id"],
             "status": existing["status"],
             "name": name,
