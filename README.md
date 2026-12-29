@@ -1,9 +1,10 @@
 # AutoETL Agent — AI-Powered Automated ETL Pipeline Generator
 
-AutoETL Agent is a human-in-the-loop data engineering application. It monitors CSV, Excel, and
-PostgreSQL sources, prepares candidate transformations with an LLM, runs generated code in an
-isolated Docker container, validates the result, and requires explicit approval before loading
-data into a PostgreSQL warehouse.
+AutoETL Agent is a human-in-the-loop data engineering application. Its default intake is CSV and
+Excel files, including connected Excel workbooks. An optional PostgreSQL source connector is
+available but disabled by default. The app prepares candidate transformations with an LLM, runs
+generated code in an isolated Docker container, validates the result, and requires explicit
+approval before loading data into a PostgreSQL warehouse.
 
 The project also includes a Streamlit workspace for source registration, inbox review, run
 monitoring, warehouse browsing, audit history, and department-scoped natural-language analytics.
@@ -11,7 +12,7 @@ It is a local development/demo application, not a hosted multi-tenant service.
 
 ## Features
 
-- Detects CSV/XLSX file changes and polls the configured PostgreSQL source tables.
+- Detects CSV/XLSX file changes; the optional PostgreSQL source poller is off by default.
 - Stores snapshots of detected file and database inputs so later processing does not depend on
   the original file remaining in place.
 - Supports connected Excel workbooks, change summaries, and retained workbook versions after the
@@ -36,7 +37,7 @@ It is a local development/demo application, not a hosted multi-tenant service.
 flowchart LR
   subgraph Sources
     F[CSV and Excel files] --> FW[File and workbook watchers]
-    P[Source PostgreSQL] --> PW[PostgreSQL polling]
+    P[Optional source PostgreSQL] --> PW[Disabled unless enabled]
   end
   FW --> S[Input snapshots]
   PW --> S
@@ -66,10 +67,11 @@ flowchart LR
 ## Workflow
 
 1. **Source monitoring:** file watchers wait for stable CSV/XLSX files and copy detected inputs
-   into snapshots. The PostgreSQL watcher polls `applications`, `employees`, and `assignments`,
-   fingerprints their contents, and saves a snapshot when it detects a change.
-2. **Inbox and approval 1:** a notification and its source details appear in the Inbox. An
-   approver must explicitly authorize processing; dismissals are also audited.
+   into snapshots. Connected Excel workbooks are polled for cell changes. The legacy PostgreSQL
+   source watcher polls `applications`, `employees`, and `assignments` only when
+   `ENABLE_POSTGRES_SOURCE` is enabled.
+2. **Inbox and approval 1:** a notification and its source details appear in the Inbox. The
+   approver's sidebar name is recorded when they start a mapped file; dismissals are also audited.
 3. **Profiling:** the worker loads the saved input and records a profile and mapping context.
 4. **Pipeline generation:** the configured LLM receives the task, catalog/mapping context, and
    limited sample data, then returns a `transform(df, lookups)` function.
@@ -107,7 +109,7 @@ flowchart LR
 ├── docker/sandbox/         # Restricted transformation container
 ├── docs/                   # Demo guide and retained audit documents
 ├── eval/                   # Query evaluation questions and reports
-├── scripts/                # Preflight, startup, diagnostics, and maintenance utilities
+├── scripts/                # Warehouse setup, preflight, startup, and maintenance utilities
 ├── sql/                    # Warehouse, audit, reader-role, and feature migrations
 ├── src/
 │   ├── agents/             # Profiler, code generator, QA, and target suggestions
@@ -129,15 +131,16 @@ bundled; obtain and use those datasets under their applicable terms.
 
 - Windows PowerShell
 - Python 3.13 (or a compatible Python version supported by the installed dependencies)
-- PostgreSQL reachable at `localhost:5432` for the warehouse
-- A configured source PostgreSQL database (the optional legacy Compose source uses port `5433`)
+- PostgreSQL 15+ for the warehouse, at the configured `WAREHOUSE_HOST` and `WAREHOUSE_PORT`
+- A source PostgreSQL database only if `ENABLE_POSTGRES_SOURCE=true`
 - Docker Desktop for ETL sandbox execution
 - A Gemini or Groq API key for LLM-backed profiling/code/query features
-- `psql` on `PATH` to apply the PostgreSQL setup scripts
+- PostgreSQL 15+ client tools (`psql` and `createdb`) on `PATH` for warehouse setup
 
-The current warehouse connection is configured in `src/config.py` for `localhost:5432/warehouse`
-and uses the `etl_loader` role. The source host, port, database, and user are configurable through
-`SOURCE_DB_*` variables.
+The warehouse uses `etl_loader` and reads its host, port, and database from `WAREHOUSE_HOST`,
+`WAREHOUSE_PORT`, and `WAREHOUSE_DB` (defaults: `localhost`, `5432`, and `warehouse`). The source
+host, port, database, and user are configurable through `SOURCE_DB_*` variables when the optional
+PostgreSQL source connector is enabled.
 
 ## Windows setup
 
@@ -156,71 +159,80 @@ Copy-Item .env.example .env
 Edit `.env` with local connection settings and secrets. `.env.example` contains only empty values
 and safe local defaults; never commit `.env` or paste real credentials into source files.
 
-### PostgreSQL setup
+### Warehouse PostgreSQL setup
 
 Use dedicated local development databases. Do not point setup or demo scripts at a production or
 shared database.
 
-1. Start or provision a PostgreSQL server reachable at `localhost:5432`. Connect to its
-   maintenance database:
+1. Provision a PostgreSQL 15+ server and set `WAREHOUSE_HOST`, `WAREHOUSE_PORT`, `WAREHOUSE_DB`,
+   `WAREHOUSE_ADMIN_USER`, `WAREHOUSE_ADMIN_PASSWORD`, `LOADER_PASSWORD`, `IT_READER_PASSWORD`,
+   `SALES_READER_PASSWORD`, and `GENERAL_READER_PASSWORD` in `.env`. The admin password falls
+   back to `WAREHOUSE_PASSWORD`.
+2. Ensure PostgreSQL client tools 15+ (`psql` and `createdb`) are on `PATH`. From the repository
+   root, create the warehouse if missing and apply its migrations:
 
    ```powershell
-   psql -h localhost -U postgres -W -d postgres
+   python scripts/setup_warehouse.py --create-db
    ```
 
-   At the psql prompt, run `CREATE DATABASE warehouse;` only if that local database does not
-   already exist, then exit with `\q`.
-2. Set `LOADER_PASSWORD`, `IT_READER_PASSWORD`, `SALES_READER_PASSWORD`, and
-   `GENERAL_READER_PASSWORD` in the current PowerShell process through your local secret manager.
-   The role SQL uses psql `\getenv`; do not put passwords in SQL files or command-line `-v`
-   arguments.
-3. Apply the warehouse scripts in order:
+   The setup script applies, in fixed order, SQL files `01`, `02`, `03`, `04`, `07`, `09`, `10`,
+   `12`, and `13`. It is safe to rerun. It checks that `it_reader` cannot read raw employees and
+   `general_reader` can read masked employees but cannot read audit data. Role passwords are
+   passed through the process environment using psql `\getenv`; they are not put in SQL files or
+   printed.
+3. Only if the optional HR source database exists and its role script is needed, set
+   `SOURCE_DB_HOST`, `SOURCE_DB_PORT`, `SOURCE_DB_NAME`, and `SOURCE_DB_PASSWORD`, ensure the
+   configured admin user can connect, then run:
 
    ```powershell
-   psql -h localhost -U postgres -W -d warehouse -f sql/01_warehouse_setup.sql
-   psql -h localhost -U postgres -W -d warehouse -f sql/02_tables.sql
-   psql -h localhost -U postgres -W -d warehouse -f sql/03_audit.sql
-   psql -h localhost -U postgres -W -d warehouse -f sql/04_runs_profile.sql
-   psql -h localhost -U postgres -W -d warehouse -f sql/07_query_log.sql
-   psql -h localhost -U postgres -W -d warehouse -f sql/09_general_role.sql
-   psql -h localhost -U postgres -W -d warehouse -f sql/10_snapshots_and_results.sql
-   psql -h localhost -U postgres -W -d warehouse -f sql/12_connected_excel.sql
-   psql -h localhost -U postgres -W -d warehouse -f sql/13_unrecognized_targets.sql
+   python scripts/setup_warehouse.py --with-hr-source
    ```
 
-4. Configure a source database using `SOURCE_DB_HOST`, `SOURCE_DB_PORT`, `SOURCE_DB_NAME`,
-   `SOURCE_DB_USER`, and `SOURCE_DB_PASSWORD`. The optional legacy Compose service is a source
-   database only; it does not create the warehouse:
-
-   ```powershell
-   docker compose --profile legacy up -d source_db
-   ```
-
-   If using the optional `hr_source`/`hr_reader` setup, set `SOURCE_DB_NAME=hr_source`,
-   `SOURCE_DB_USER=hr_reader`, and `SOURCE_DB_PASSWORD` in the PowerShell process before applying
-   the role script to that local source database:
-
-   ```powershell
-   psql -h localhost -U postgres -W -d hr_source -f sql/11_hr_source_role.sql
-   ```
-
-5. Build the sandbox image:
+   This additionally applies `sql/11_hr_source_role.sql` to `SOURCE_DB_NAME`; it does not create
+   that source database. Leave `ENABLE_POSTGRES_SOURCE` unset/false for files-only mode.
+4. Build the sandbox image:
 
    ```powershell
    docker build -t etl-sandbox docker/sandbox
    ```
 
-6. Run the preflight checks after configuring the local databases:
+5. Run preflight:
 
    ```powershell
    python scripts/preflight.py --no-llm
    ```
 
-   The preflight performs read-only connection and schema checks. Do not use it with production
-   credentials.
+   Preflight prints the warehouse host, port, database, server version, and role connection
+   failures. It skips all `SOURCE_DB_*` checks when the optional source connector is disabled.
 
-The main application loads `.env` through `python-dotenv`. `psql` does not load `.env` itself;
-role passwords must be present in the process environment when applying role scripts.
+The setup and application load `.env` through `python-dotenv`. Secrets are read from environment
+variables; never add passwords to SQL files or command-line arguments.
+
+### File-only intake and demo files
+
+- The default source mode is files-only: drop CSV/XLSX files in `data/incoming_csv`, upload them
+  in **Data Sources → Upload files**, or connect a workbook in **Connected Excel workbooks**.
+- Set `ENABLE_POSTGRES_SOURCE=true` only to show and run the optional PostgreSQL source connector.
+  With it off, PostgreSQL source cards/checks are hidden while CSV, Excel-file, and connected
+  workbook watchers continue to run.
+- **Upload and start processing** records Approval 1 with the sidebar approver, starts mapped
+  files in mapping dependency order, and reports run numbers. **Upload only** registers files
+  without starting them. Unmapped files must be assigned an existing target in the Inbox first.
+- `python -m src.data_gen.make_csv_batches` writes `app_performance_*.csv` and
+  `app_feedback_*.csv` into `data/raw/batches`. It requires local Play Store input datasets and an
+  existing source database, and does not copy files into `data/incoming_csv`.
+- `scripts/export_hr_to_files.py` is absent from this checkout and was not created or changed.
+  To export the legacy demo source tables manually, connect to the configured disposable source
+  database from the repository root with `psql`, then run:
+
+  ```sql
+  \copy (SELECT app_id, app_title AS app_name, genre AS category FROM public.applications ORDER BY app_id) TO 'data/incoming_csv/applications.csv' WITH (FORMAT CSV, HEADER)
+  \copy (SELECT emp_id, login, display_name, work_email, mobile, job_title, hired_on FROM public.employees ORDER BY emp_id) TO 'data/incoming_csv/employees.csv' WITH (FORMAT CSV, HEADER)
+  \copy (SELECT emp_id, app_id, role_on_app, pct_time FROM public.assignments ORDER BY emp_id, app_id) TO 'data/incoming_csv/assignments.csv' WITH (FORMAT CSV, HEADER)
+  ```
+
+  These commands require the optional source tables to have been provisioned separately; the
+  files-only application itself does not connect to that database.
 
 ### Environment variables
 
@@ -228,9 +240,13 @@ role passwords must be present in the process environment when applying role scr
 |---|---|
 | `SOURCE_DB_HOST`, `SOURCE_DB_PORT`, `SOURCE_DB_NAME`, `SOURCE_DB_USER`, `SOURCE_DB_PASSWORD` | Source PostgreSQL connection |
 | `SOURCE_ADMIN_USER`, `SOURCE_ADMIN_PASSWORD` | Optional source database administration for local data setup; if the admin user matches `SOURCE_DB_USER`, an empty admin password reuses `SOURCE_DB_PASSWORD` |
-| `WAREHOUSE_PASSWORD` | Fallback for a separate source administrator when `SOURCE_ADMIN_PASSWORD` is empty |
+| `ENABLE_POSTGRES_SOURCE` | Optional legacy PostgreSQL source connector; only `1`, `true`, or `yes` enables it |
+| `WAREHOUSE_HOST`, `WAREHOUSE_PORT`, `WAREHOUSE_DB` | Warehouse endpoint; defaults to `localhost`, `5432`, and `warehouse` |
+| `WAREHOUSE_ADMIN_USER`, `WAREHOUSE_ADMIN_PASSWORD` | Warehouse setup administrator; password falls back to `WAREHOUSE_PASSWORD` |
+| `WAREHOUSE_PASSWORD` | Fallback for warehouse setup administration |
 | `LOADER_PASSWORD` | Warehouse `etl_loader` connection and setup role |
 | `IT_READER_PASSWORD`, `SALES_READER_PASSWORD`, `GENERAL_READER_PASSWORD` | Read-only query roles |
+| `ENABLE_CUSTOM_DATASETS` | Reserved feature switch; no custom-dataset behavior is currently wired to it |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional Gemini provider |
 | `GROQ_API_KEY`, `GROQ_MODEL` | Optional Groq provider |
 | `GITHUB_TOKEN` | Optional token used by the public GitHub contributor data generator |
@@ -262,7 +278,7 @@ windows. It requires the local database setup above.
 Run the suite from the repository root using the project virtual environment:
 
 ```powershell
-python -m pytest -q
+pytest -q tests
 ```
 
 The automated tests cover file reading and snapshots, Excel change detection, worker recovery
@@ -282,16 +298,9 @@ an up-to-date Docker installation.
 
 ## Demo workflow
 
-1. Configure a disposable local source database and warehouse; never use production data or
-   credentials for a demo.
+1. Configure a disposable local warehouse; the default demo source path is files-only.
 2. Start the watcher, worker, and Streamlit UI.
-3. Upload a CSV/XLSX file whose name matches a mapping in `config/source_mapping.yaml`, or use
-   the configured PostgreSQL source.
-4. Review the Inbox notification and explicitly approve processing.
-5. Follow the run through profiling, generation, sandbox execution, and QA.
-6. Review the actual output and explicitly approve the final warehouse load.
-7. Browse the loaded table, inspect Audit Logs, and try a department-scoped question in Ask Your
-   Data.
+3. Follow `docs/DEMO_SCRIPT.md` to upload ordered files, connect Excel, approve, and query.
 
 No sample input files are included in the repository. The optional generator under
 `src/data_gen/` expects separately obtained source datasets. `build_sources.py` drops and
@@ -318,11 +327,14 @@ not part of normal setup and must never be run against a shared or production da
 - This repository provides a local Streamlit app, not an HTTP API or hosted deployment.
 - The UI password is optional and does not provide SSO, per-user authorization, or verified
   approver identity.
-- The worker processes one run at a time; the PostgreSQL watcher monitors three fixed tables.
+- The worker processes one run at a time; the optional PostgreSQL watcher monitors three fixed
+  tables when enabled.
+- Connected Excel paths are local to the machine running the watcher; changes are polled rather
+  than detected through Excel automation.
 - Warehouse loading supports mapped upsert/insert-ignore behavior, not source-to-target delete
   reconciliation.
-- Source and warehouse connection defaults are local-development oriented; warehouse host,
-  database, and port are fixed in the current configuration.
+- The HR file export helper `scripts/export_hr_to_files.py` is absent from this checkout, so the
+  demo's applications/employees/assignments CSVs must be supplied separately.
 - Dataset files are not included. The optional source-data builder needs local input datasets,
   GitHub API access, and a disposable source database.
 - LLM-backed features require a provider key/model and may be rate-limited.

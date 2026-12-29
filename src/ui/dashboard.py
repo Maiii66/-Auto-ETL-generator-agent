@@ -6,7 +6,7 @@ from typing import Any
 import streamlit as st
 from sqlalchemy import text
 
-from src.config import get_warehouse_engine
+from src.config import get_warehouse_engine, postgres_source_enabled
 from src.ui.sources_page import (
     check_process,
     check_sandbox,
@@ -125,6 +125,8 @@ def render_connection_card(title: str, result: dict[str, Any]) -> None:
 
 def render_overview() -> None:
     st.title("Overview")
+    if not postgres_source_enabled():
+        st.caption("Sources: CSV and Excel files")
     st.markdown(
         '<div class="section-subtitle">Live ETL activity, approval checkpoints, and infrastructure health.</div>',
         unsafe_allow_html=True,
@@ -138,7 +140,7 @@ def render_overview() -> None:
         )
         snapshot = None
 
-    source_db = check_source_db()
+    source_db = check_source_db() if postgres_source_enabled() else None
     warehouse = check_warehouse()
     if snapshot is not None:
         counts = snapshot["counts"]
@@ -153,20 +155,22 @@ def render_overview() -> None:
                 f"Connected workbook count is unavailable: {type(exc).__name__}: "
                 f"{str(exc).splitlines()[0][:200]}"
             )
+        source_connected = bool(source_db and source_db.get("ok"))
         connected = (
-            ("1+" if source_db.get("ok") else "Unavailable")
-            if workbook_count is None
-            else workbook_count + int(bool(source_db.get("ok")))
+            ("1+" if source_connected else "Unavailable")
+            if workbook_count is None and postgres_source_enabled()
+            else ("Unavailable" if workbook_count is None else workbook_count + int(source_connected))
         )
-        source_detail = (
-            (
-                "At least one source is connected; Excel count unavailable"
-                if source_db.get("ok")
-                else "Source and workbook connection counts unavailable"
+        if workbook_count is None:
+            source_detail = (
+                "Excel count unavailable; PostgreSQL source status included"
+                if postgres_source_enabled()
+                else "Excel connection count unavailable"
             )
-            if workbook_count is None
-            else f"{workbook_count} active Excel · PostgreSQL source status included"
-        )
+        elif postgres_source_enabled():
+            source_detail = f"{workbook_count} active Excel · PostgreSQL source status included"
+        else:
+            source_detail = f"{workbook_count} active Excel workbooks"
 
         st.markdown('<div class="section-heading">Pipeline at a glance</div>', unsafe_allow_html=True)
         metrics = st.columns(6)
@@ -194,7 +198,13 @@ def render_overview() -> None:
 
         st.markdown('<div class="section-heading">Pipeline overview</div>', unsafe_allow_html=True)
         stages = [
-            ("1", "Source watcher", "CSV · Excel · PostgreSQL"),
+            (
+                "1",
+                "Source watcher",
+                "CSV · Excel · PostgreSQL"
+                if postgres_source_enabled()
+                else "CSV · Excel files",
+            ),
             ("2", "Inbox approval", "Review before processing"),
             ("3", "AI generation", "Profile & transform"),
             ("4", "Docker sandbox", "QA · up to 3 healing tries"),
@@ -270,7 +280,6 @@ def render_overview() -> None:
 
     st.markdown('<div class="section-heading">Source and infrastructure health</div>', unsafe_allow_html=True)
     health = [
-        ("Source PostgreSQL", source_db),
         ("Warehouse PostgreSQL", warehouse),
         ("Docker sandbox", check_sandbox()),
         ("Worker", check_process("worker", "python -m src.worker", "Background pipeline worker")),
@@ -279,10 +288,16 @@ def render_overview() -> None:
             check_process(
                 "watcher",
                 "python -m src.watcher.run_watchers",
-                "CSV, Excel, and Postgres watchers",
+                (
+                    "CSV, Excel, and Postgres watchers"
+                    if postgres_source_enabled()
+                    else "CSV and Excel watchers"
+                ),
             ),
         ),
     ]
+    if source_db is not None:
+        health.insert(0, ("Source PostgreSQL", source_db))
     for offset in range(0, len(health), 3):
         columns = st.columns(3)
         for column, (title, result) in zip(columns, health[offset : offset + 3]):

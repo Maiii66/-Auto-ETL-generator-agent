@@ -32,12 +32,12 @@ def load_source_dataframe(notification: dict[str, Any]) -> pd.DataFrame:
             path = Path(str(version_file))
             if not path.exists():
                 raise FileNotFoundError(f"Connected Excel version not found: {path}")
-            return read_table(path, name=object_name, sheet=sheet)
+            return read_table(path, sheet=sheet)
         if snapshot_path:
             path = Path(str(snapshot_path))
             if not path.exists():
                 raise FileNotFoundError(f"Snapshot not found: {path}")
-            return read_table(path, name=object_name)
+            return read_table(path)
         path = INCOMING_DIR / object_name
         if not path.exists():
             raise FileNotFoundError(f"Source file not found and no snapshot exists: {path}")
@@ -281,40 +281,37 @@ def find_mapping_entry(notification: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(mappings, list):
         return None
 
+    def _target_mapping(target_table: Any, source_type: str) -> dict[str, Any] | None:
+        if not target_table:
+            return None
+        for mapping in mappings:
+            if (
+                isinstance(mapping, dict)
+                and str(mapping.get("target_table") or "") == str(target_table)
+            ):
+                result = dict(mapping)
+                result["source_type"] = source_type
+                return result
+        return None
+
     target_override = notification.get("target_override")
     if target_override:
-        allowed = {str(m.get("target_table")) for m in mappings if isinstance(m, dict)}
-        if str(target_override) in allowed:
-            base = next(
-                (
-                    dict(m)
-                    for m in mappings
-                    if isinstance(m, dict) and m.get("target_table")
-                ),
-                None,
-            )
-            if base:
-                base["target_table"] = str(target_override)
-                base["source_type"] = str(notification.get("source_type") or "csv")
-                return base
+        mapping = _target_mapping(
+            target_override,
+            str(notification.get("source_type") or "csv"),
+        )
+        if mapping:
+            return mapping
 
     details = notification.get("details") or {}
     target_override = details.get("target_table") if isinstance(details, dict) else None
     if target_override:
-        allowed = {str(m.get("target_table")) for m in mappings if isinstance(m, dict)}
-        if str(target_override) in allowed:
-            base = next(
-                (
-                    dict(m)
-                    for m in mappings
-                    if isinstance(m, dict) and m.get("target_table")
-                ),
-                None,
-            )
-            if base:
-                base["target_table"] = str(target_override)
-                base["source_type"] = str(notification.get("source_type") or "excel")
-                return base
+        mapping = _target_mapping(
+            target_override,
+            str(notification.get("source_type") or "excel"),
+        )
+        if mapping:
+            return mapping
 
     source_type = str(notification.get("source_type") or "")
     source_name = str(notification.get("source_name") or "")
@@ -501,6 +498,7 @@ def _load_run(run_id: int) -> dict[str, Any] | None:
         """
         SELECT r.id AS run_id, r.notification_id, r.status, r.attempt_count,
                n.source_type, n.source_name, n.object_name, n.row_count, n.columns, n.details,
+               n.target_override,
                n.status AS notification_status
         FROM audit.runs r
         JOIN audit.notifications n ON n.id = r.notification_id
@@ -691,6 +689,7 @@ def run_profiler(run_id: int) -> dict[str, Any]:
         "row_count": run.get("row_count"),
         "columns": run.get("columns"),
         "details": run.get("details") or {},
+        "target_override": run.get("target_override"),
         "status": run.get("notification_status"),
     }
 

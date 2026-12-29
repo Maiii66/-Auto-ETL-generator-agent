@@ -26,7 +26,7 @@ def _load_run(conn, run_id: int) -> dict[str, Any] | None:
         text(
             """
             SELECT r.id AS run_id, r.notification_id, r.status, r.qa_report, r.error_log,
-                   n.source_type, n.source_name, n.object_name, n.details,
+                   n.source_type, n.source_name, n.object_name, n.details, n.target_override,
                    n.status AS notification_status
             FROM audit.runs r
             JOIN audit.notifications n ON n.id = r.notification_id
@@ -135,6 +135,8 @@ def load_run(run_id: int, approver: str) -> dict[str, Any]:
                 "source_type": run["source_type"],
                 "source_name": run["source_name"],
                 "object_name": run["object_name"],
+                "details": run.get("details") or {},
+                "target_override": run.get("target_override"),
             }
             mapping = find_mapping_entry(notification)
             if not mapping or not mapping.get("target_table"):

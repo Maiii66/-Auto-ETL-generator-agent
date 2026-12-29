@@ -88,3 +88,66 @@
   `tests/test_stability.py`
 - Test: mapping override test passed.
 - Known gaps: AI suggestion quality requires provider keys and live database data.
+
+## 2026-12-29 - Task 2 Phase 1: Warehouse connection settings
+- Changed: `src/config.py`, `scripts/setup_warehouse.py`, `scripts/preflight.py`,
+  `scripts/check_gemini.py`, `.env.example`, `sql/01_warehouse_setup.sql`, `sql/09_general_role.sql`,
+  `sql/11_hr_source_role.sql`, `tests/test_stability.py`
+- New SQL: none. Existing role/schema setup was made rerunnable; warehouse and source database
+  grants now use the configured database name.
+- New environment variables: `WAREHOUSE_HOST`, `WAREHOUSE_PORT`, `WAREHOUSE_DB`,
+  `WAREHOUSE_ADMIN_USER`, `WAREHOUSE_ADMIN_PASSWORD`, `ENABLE_POSTGRES_SOURCE`,
+  `ENABLE_CUSTOM_DATASETS`.
+- How to test: `python -m compileall -q src scripts tests` and `pytest -q tests`.
+- Known gaps: PostgreSQL client/server setup and role smoke checks are implemented but not run
+  in this task because database commands are prohibited.
+
+## 2026-12-29 - Task 2 Phase 2: Files-only mode
+- Changed: `src/config.py`, `src/watcher/run_watchers.py`, `src/ui/sources_page.py`,
+  `src/ui/dashboard.py`, `src/ui/settings_page.py`, `config/source_mapping.yaml`,
+  `scripts/preflight.py`, `tests/test_source_mapping.py`
+- Added CSV mappings for applications, employees, and assignments; the existing PostgreSQL
+  mappings remain unchanged. The watcher, preflight, and UI keep the PostgreSQL source connector
+  available only when `ENABLE_POSTGRES_SOURCE` is enabled.
+- New SQL: none. New environment variables: none beyond Phase 1.
+- How to test: `python -m compileall -q src scripts tests` and `pytest -q tests`.
+- Known gaps: UI rendering and watcher thread behavior cannot be exercised against Streamlit or a
+  live database under the requested command restrictions.
+
+## 2026-12-29 - Task 2 Phase 3: One-click upload and clearer problems
+- Changed: `src/ui/sources_page.py`, `src/ui/db.py`, `src/ui/app.py`,
+  `src/ui/pipeline_pages.py`, `tests/test_source_mapping.py`, `tests/test_ui_db.py`
+- Added explicit Upload and start processing / Upload only actions, dependency-ordered starts,
+  database-side unmapped notification refusal, and audited problem-run dismissal.
+- New SQL: none. New environment variables: none.
+- How to test: `python -m compileall -q src scripts tests` and `pytest -q tests`.
+- Known gaps: UI database writes and approval rows are covered structurally but require the
+  prohibited live PostgreSQL run for end-to-end confirmation.
+
+## 2026-12-29 - Task 2 Phase 4: Excel review and fixes
+- Added: `docs/audit/EXCEL_REVIEW.md`
+- Changed: `src/agents/profiler.py`, `src/agents/coder.py`, `src/pipeline.py`,
+  `src/connectors/excel_connector.py`, `src/watcher/csv_watcher.py`,
+  `src/ui/sources_page.py`, `src/ui/pipeline_pages.py`, `src/loader/final_load.py`,
+  `tests/test_excel_connector.py`, `tests/test_source_mapping.py`
+- New SQL: none. New environment variables: none.
+- How to test: `python -m compileall -q src scripts tests` and `pytest -q tests`.
+- Known gaps: Excel/Windows locking behavior, live warehouse loading, and sub-10-second polling
+  timing require desktop/database verification and were not run.
+
+## 2026-12-29 - Task 2 Phase 5: Documentation
+- Changed: `README.md`, `docs/DEMO_SCRIPT.md`, `docs/audit/PROGRESS.md`
+- Documented files-only source mode, warehouse configuration/setup commands, upload approvals,
+  manual source CSV export, and the ten-minute demo sequence.
+- New SQL: none. New environment variables: none beyond Phase 1.
+- How to test: documentation-only; final validation commands are
+  `python -m compileall -q src scripts tests` and `pytest -q tests`.
+- Known gaps: `scripts/export_hr_to_files.py` is absent in this checkout; README documents manual
+  psql exports instead. Live UI/warehouse/Excel timing verification remains unperformed.
+
+## Task 2 final validation
+- `python -m compileall -q src scripts tests`: passed.
+- `pytest -q tests`: blocked during collection because `sqlglot` is not installed in the
+  current interpreter; no package installation was attempted under the command restrictions.
+- `git status --short` and `git diff --stat`: completed. No database, Docker, UI, worker, watcher,
+  or project script was run.

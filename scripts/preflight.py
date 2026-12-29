@@ -18,6 +18,8 @@ from src.config import (  # noqa: E402
     get_reader_engine,
     get_source_engine,
     get_warehouse_engine,
+    postgres_source_enabled,
+    warehouse_target,
 )
 from src.heartbeat import age  # noqa: E402
 from src.llm import call_llm  # noqa: E402
@@ -34,15 +36,20 @@ def main() -> int:
     args = parser.parse_args()
 
     rows: list[tuple[str, str, str]] = []
+    target = warehouse_target()
+    print(
+        f"Warehouse target: {target['host']}:{target['port']}/{target['db']}"
+    )
 
     required = [
-        "SOURCE_DB_PASSWORD",
-        "WAREHOUSE_PASSWORD",
         "LOADER_PASSWORD",
         "IT_READER_PASSWORD",
         "SALES_READER_PASSWORD",
         "GENERAL_READER_PASSWORD",
     ]
+    source_enabled = postgres_source_enabled()
+    if source_enabled:
+        required.append("SOURCE_DB_PASSWORD")
     missing = [name for name in required if not os.getenv(name)]
     rows.append(check(
         "Environment names",
@@ -54,11 +61,20 @@ def main() -> int:
     try:
         engine = get_warehouse_engine()
         with engine.connect() as conn:
-            conn.execute(text("SELECT 1"))
+            version_num = int(conn.execute(text("SHOW server_version_num")).scalar_one())
         engine.dispose()
+        version = f"{version_num // 10000}.{version_num % 10000}"
+        print(f"Warehouse server version: {version}")
+        if version_num < 150000:
+            rows.append(("Warehouse version", "WARN", "PostgreSQL 15 or newer is recommended"))
         rows.append(check("Warehouse", True, "Set LOADER_PASSWORD and start the warehouse"))
     except Exception as exc:
-        rows.append(check("Warehouse", False, "Start PostgreSQL and verify LOADER_PASSWORD and localhost:5432", str(exc)))
+        rows.append(check(
+            "Warehouse",
+            False,
+            f"Start PostgreSQL and verify LOADER_PASSWORD and {target['host']}:{target['port']}/{target['db']}",
+            type(exc).__name__,
+        ))
 
     for department in ("it", "sales", "general"):
         try:
@@ -72,7 +88,7 @@ def main() -> int:
                 f"{department} reader",
                 False,
                 f"Set {department.upper()}_READER_PASSWORD and run the role SQL",
-                str(exc),
+                type(exc).__name__,
             ))
 
     expected_tables = [
@@ -122,23 +138,31 @@ def main() -> int:
     except Exception as exc:
         rows.append(check("Warehouse tables/columns", False, "Verify warehouse connection and migrations", str(exc)))
 
-    try:
-        engine = get_source_engine()
-        with engine.connect() as conn:
-            counts = {
-                table: int(conn.execute(text(f'SELECT COUNT(*) FROM public."{table}"')).scalar_one())
-                for table in ("applications", "employees", "assignments")
-            }
-        engine.dispose()
-        empty = [table for table, count in counts.items() if count == 0]
-        rows.append(check(
-            "HR source",
-            not empty,
-            "Load HR source tables applications/employees/assignments: " + ", ".join(empty),
-            ", ".join(f"{table}={counts[table]}" for table in counts),
-        ))
-    except Exception as exc:
-        rows.append(check("HR source", False, "Configure SOURCE_DB_* and verify source tables", str(exc)))
+    if source_enabled:
+        try:
+            engine = get_source_engine()
+            with engine.connect() as conn:
+                counts = {
+                    table: int(conn.execute(text(f'SELECT COUNT(*) FROM public."{table}"')).scalar_one())
+                    for table in ("applications", "employees", "assignments")
+                }
+            engine.dispose()
+            empty = [table for table, count in counts.items() if count == 0]
+            rows.append(check(
+                "HR source",
+                not empty,
+                "Load HR source tables applications/employees/assignments: " + ", ".join(empty),
+                ", ".join(f"{table}={counts[table]}" for table in counts),
+            ))
+        except Exception as exc:
+            rows.append(check(
+                "HR source",
+                False,
+                "Configure SOURCE_DB_* and verify source tables",
+                type(exc).__name__,
+            ))
+    else:
+        print("Postgres source: disabled (files-only mode)")
 
     try:
         import docker

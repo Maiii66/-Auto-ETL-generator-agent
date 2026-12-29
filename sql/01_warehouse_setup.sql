@@ -2,17 +2,25 @@
 \getenv it_reader_pw IT_READER_PASSWORD
 \getenv sales_reader_pw SALES_READER_PASSWORD
 
-SELECT format('CREATE ROLE etl_loader LOGIN PASSWORD %L', :'loader_pw')
+SELECT 'CREATE ROLE etl_loader LOGIN'
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'etl_loader')
 \gexec
-SELECT format('CREATE ROLE it_reader LOGIN PASSWORD %L', :'it_reader_pw')
-\gexec
-SELECT format('CREATE ROLE sales_reader LOGIN PASSWORD %L', :'sales_reader_pw')
-\gexec
+ALTER ROLE etl_loader PASSWORD :'loader_pw';
 
-CREATE SCHEMA staging AUTHORIZATION etl_loader;
-CREATE SCHEMA it AUTHORIZATION etl_loader;
-CREATE SCHEMA sales AUTHORIZATION etl_loader;
-CREATE SCHEMA audit AUTHORIZATION etl_loader;
+SELECT 'CREATE ROLE it_reader LOGIN'
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'it_reader')
+\gexec
+ALTER ROLE it_reader PASSWORD :'it_reader_pw';
+
+SELECT 'CREATE ROLE sales_reader LOGIN'
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sales_reader')
+\gexec
+ALTER ROLE sales_reader PASSWORD :'sales_reader_pw';
+
+CREATE SCHEMA IF NOT EXISTS staging AUTHORIZATION etl_loader;
+CREATE SCHEMA IF NOT EXISTS it AUTHORIZATION etl_loader;
+CREATE SCHEMA IF NOT EXISTS sales AUTHORIZATION etl_loader;
+CREATE SCHEMA IF NOT EXISTS audit AUTHORIZATION etl_loader;
 
 GRANT USAGE ON SCHEMA it TO it_reader;
 GRANT USAGE ON SCHEMA sales TO sales_reader;

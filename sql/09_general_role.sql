@@ -5,8 +5,10 @@
 SELECT format('CREATE ROLE general_reader LOGIN PASSWORD %L', :'general_reader_pw')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'general_reader')
 \gexec
+ALTER ROLE general_reader PASSWORD :'general_reader_pw';
 
-GRANT CONNECT ON DATABASE warehouse TO general_reader;
+\getenv warehouse_db WAREHOUSE_DB
+GRANT CONNECT ON DATABASE :"warehouse_db" TO general_reader;
 GRANT USAGE ON SCHEMA core, it, sales TO general_reader;
 
 GRANT SELECT ON ALL TABLES IN SCHEMA core TO general_reader;
