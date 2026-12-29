@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import shutil
 import time
@@ -72,17 +73,56 @@ def list_sheets(path: str | Path) -> list[str]:
         return list(workbook.sheet_names)
 
 
+def _parse_csv_record(cell: str) -> list[str]:
+    try:
+        return next(csv.reader([cell]))
+    except (csv.Error, StopIteration):
+        return []
+
+
+def _unwrap_double_encoded_csv(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame.shape[1] != 1 or frame.empty:
+        return frame
+    header = str(frame.columns[0])
+    header_fields = _parse_csv_record(header)
+    if len(header_fields) < 2 or any(not field.strip() for field in header_fields):
+        return frame
+
+    cells = [str(value) for value in frame.iloc[:, 0].tolist()]
+    sample = cells[:100]
+    expected = len(header_fields)
+    good = sum(1 for cell in sample if len(_parse_csv_record(cell)) == expected)
+    if good < (len(sample) * 9 + 9) // 10:
+        return frame
+
+    rows: list[list[str]] = []
+    errors: list[str] = []
+    for cell in cells:
+        fields = _parse_csv_record(cell)
+        if len(fields) == expected:
+            rows.append(fields)
+            errors.append("")
+        else:
+            rows.append([fields[0] if fields else ""] + [""] * (expected - 1))
+            errors.append(f"Malformed CSV row: expected {expected} fields, got {len(fields)}")
+    result = pd.DataFrame(rows, columns=header_fields, dtype=str)
+    if any(errors):
+        result["_parse_error"] = errors
+    return result
+
+
 def _read_csv(source: str | Path | BytesIO, nrows: int | None) -> pd.DataFrame:
     last_error: UnicodeDecodeError | None = None
     for encoding in ("utf-8", "latin-1"):
         try:
-            return pd.read_csv(
+            frame = pd.read_csv(
                 source,
                 dtype=str,
                 encoding=encoding,
                 keep_default_na=False,
                 nrows=nrows,
             ).astype(str)
+            return _unwrap_double_encoded_csv(frame)
         except UnicodeDecodeError as exc:
             last_error = exc
             if isinstance(source, BytesIO):

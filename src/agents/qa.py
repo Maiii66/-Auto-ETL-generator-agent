@@ -221,7 +221,11 @@ def run_qa(
         info = by_name.get(col)
         if not info or info["type"] in INT_TYPES | NUM_TYPES | {"date", "boolean"} or info["type"].startswith("timestamp"):
             continue
-        hits = [str(v).strip() for v in clean_df[col] if str(v).strip().lower() in PLACEHOLDERS]
+        hits = [
+            str(v).strip()
+            for v in clean_df[col]
+            if not _blank(v) and str(v).strip().lower() in PLACEHOLDERS
+        ]
         if hits:
             ph_problems.append(f"{col}: {len(hits)} placeholder strings, e.g. {sorted(set(hits))[:3]} (should be null)")
     if ph_problems:
@@ -245,25 +249,28 @@ def run_qa(
     # 5 foreign keys
     apps = lookups.get("core.applications")
     if "app_id" in present and target_table != "core.applications" and apps is not None and "app_id" in apps.columns:
-        valid = set()
-        for v in apps["app_id"]:
-            try:
-                valid.add(int(float(v)))
-            except (TypeError, ValueError):
-                pass
-        bad_ids = []
-        for v in clean_df["app_id"]:
-            if _blank(v):
-                continue
-            try:
-                if int(float(str(v))) not in valid:
-                    bad_ids.append(str(v))
-            except ValueError:
-                bad_ids.append(str(v))
-        if bad_ids:
-            add("foreign_keys", "fail", f"{len(bad_ids)} app_id values not in core.applications, e.g. {bad_ids[:3]}")
+        if len(apps) == 0:
+            add("foreign_keys", "fail", "core.applications lookup is empty; load parent table core.applications before running child sources")
         else:
-            add("foreign_keys", "pass", "all app_id values exist in core.applications")
+            valid = set()
+            for v in apps["app_id"]:
+                try:
+                    valid.add(int(float(v)))
+                except (TypeError, ValueError):
+                    pass
+            bad_ids = []
+            for v in clean_df["app_id"]:
+                if _blank(v):
+                    continue
+                try:
+                    if int(float(str(v))) not in valid:
+                        bad_ids.append(str(v))
+                except ValueError:
+                    bad_ids.append(str(v))
+            if bad_ids:
+                add("foreign_keys", "fail", f"{len(bad_ids)} app_id values not in core.applications, e.g. {bad_ids[:3]}")
+            else:
+                add("foreign_keys", "pass", "all app_id values exist in core.applications")
     else:
         add("foreign_keys", "pass", "no foreign keys to check")
 

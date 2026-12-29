@@ -11,9 +11,21 @@ from sqlalchemy import text
 from src.agents.profiler import find_mapping_entry, get_target_info, load_source_dataframe
 from src.config import get_warehouse_engine
 from src.llm import call_llm
-from src.sandbox.guard import check_code
+from src.sandbox.guard import ALLOWED_IMPORTS, ALLOWED_TO_ATTRS, FORBIDDEN_NAMES, check_code
 from src.sandbox.runner import run_in_sandbox
 
+
+GUARD_RULES = (
+    "Code guard rules (violations reject the code):\n"
+    f"- Allowed imports only: {', '.join(sorted(ALLOWED_IMPORTS))}.\n"
+    f"- Forbidden names/calls: {', '.join(sorted(FORBIDDEN_NAMES))}.\n"
+    "- Forbidden attributes: any dunder (__*), eval, query, read_* (e.g. pd.read_csv), "
+    f"and to_* except {', '.join(sorted(ALLOWED_TO_ATTRS))}.\n"
+    "- Subscript keys must not be f-strings or dynamically built strings. Allowed: constant keys, "
+    "names, integer index arithmetic (+ or - with an int constant), and bitwise boolean masks (&, |, ^). "
+    "Dunder string keys are forbidden.\n"
+    "- Exactly one top-level def transform(df, lookups): returning (clean_df, rejected_df)."
+)
 
 SYSTEM_PROMPT = """You write one Python function transform(df, lookups)
 using only pandas, numpy, re, datetime, math, json, decimal. df has ALL columns as raw
@@ -23,7 +35,17 @@ DataFrames, for example lookups['core.applications'] with app_id, app_name. Retu
 generated columns), proper types, placeholders converted to None, whitespace trimmed,
 duplicates on the target's natural key removed, and lookups resolved case-insensitively.
 rejected_df has the original rows that cannot be loaded plus a _reject_reason column.
-No file, network or database access. Return only a single ```python code block."""
+No file, network or database access. Never hand-write character-by-character CSV parsing;
+use pandas or the csv module on strings instead. If df contains a _parse_error column,
+reject rows where it is non-empty with _reject_reason set to that value and omit it from
+clean_df. Never invent a default, synthetic, or hash-based app_id: resolve app_id
+case-insensitively from lookups['core.applications'] and reject unmatched app names.
+Validate domain rules and
+reject invalid rows (e.g. sentiment must be Negative/Neutral/Positive,
+sentiment_polarity in [-1, 1], sentiment_subjectivity in [0, 1]).
+Return only a single ```python code block.
+
+""" + GUARD_RULES
 
 
 def _extract_python_code(text: str) -> str:
@@ -83,6 +105,7 @@ def _json_load_maybe(value: Any) -> Any:
             return json.loads(value)
         except Exception:
             return value
+    return value
 
 
 def _parse_details(value: Any) -> dict[str, Any]:
@@ -185,6 +208,7 @@ def generate_code(run_id: int, previous_code: str | None = None, error_feedback:
         "profile": profile,
         "sample_rows": sample_rows,
         "constraints": [
+            GUARD_RULES,
             "Use only pandas, numpy, re, datetime, math, json, decimal.",
             "No file, network, database access.",
             "Return (clean_df, rejected_df).",

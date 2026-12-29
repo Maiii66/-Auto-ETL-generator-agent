@@ -42,3 +42,11 @@ eval/ingestion_results.json
 build/
 dist/
 *.egg-info/
+
+.env
+.venv/
+__pycache__/
+*.log
+.streamlit/secrets.toml
+data/incoming_csv/
+*_backup*

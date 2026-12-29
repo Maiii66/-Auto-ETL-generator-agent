@@ -39,6 +39,28 @@ def test_reads_xlsx_as_strings_and_preserves_empty_cells(tmp_path):
     assert all(isinstance(value, str) for value in frame.iloc[0])
 
 
+def test_unwraps_double_encoded_csv_and_marks_malformed_rows(tmp_path):
+    lines = ['"A,B,C"'] + ['"alpha,""quoted, value"",ok"'] * 9 + ['"beta,x,extra,ok"']
+    path = tmp_path / "double.csv"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    frame = read_table(path)
+
+    assert list(frame.columns) == ["A", "B", "C", "_parse_error"]
+    assert frame.loc[0, "B"] == "quoted, value"
+    assert frame.loc[0, "_parse_error"] == ""
+    assert frame.loc[9, "_parse_error"].startswith("Malformed CSV row")
+
+
+def test_single_column_csv_with_comma_header_is_not_unwrapped(tmp_path):
+    path = tmp_path / "one.csv"
+    path.write_text('"Last, First"\n"Doe"\n"Smith"\n', encoding="utf-8")
+
+    frame = read_table(path)
+
+    assert list(frame.columns) == ["Last, First"]
+
+
 def test_ignores_excel_temporary_file():
     assert not is_supported("~$x.xlsx")
 

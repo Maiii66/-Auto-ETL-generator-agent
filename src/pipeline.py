@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from src.agents.coder import _fetch_lookups, _load_run_full, generate_code
 from src.agents.profiler import find_mapping_entry, load_source_dataframe, run_profiler
-from src.agents.qa import run_qa
+from src.agents.qa import _load_target_columns, run_qa
 from src.config import ROOT, get_warehouse_engine
 from src.sandbox.guard import check_code
 from src.sandbox.runner import run_in_sandbox
@@ -160,6 +160,21 @@ def run_pipeline(
 
         df_raw = load_source_dataframe(notification)
         lookups = _fetch_lookups()
+        apps_lookup = lookups.get("core.applications")
+        if (
+            target_table != "core.applications"
+            and apps_lookup is not None
+            and len(apps_lookup) == 0
+            and any(c["name"] == "app_id" for c in _load_target_columns(target_table))
+        ):
+            reason = (
+                "Parent table core.applications is empty; load/approve the HR applications "
+                "source before running child sources."
+            )
+            _db_update_run(run_id, status="needs_help", error_log={"reason": reason}, finish=True)
+            _db_update_notification(nid, "needs_help")
+            print(f"Run {run_id}: needs_help. {reason}")
+            return {"run_id": run_id, "status": "needs_help", "attempts": [], "qa_report": None}
         input_rows = int(len(df_raw))
 
         previous_code: str | None = None
@@ -182,14 +197,24 @@ def run_pipeline(
 
             violations = check_code(code)
             if violations:
-                rec.update(stage="guard", summary=f"guard rejected code: {_short(violations[0])}")
+                rec.update(stage="guard", summary="guard rejected code: " + "; ".join(violations))
+                rec["failed_checks"] = [{"name": "guard", "detail": v} for v in violations]
                 feedback = _feedback_guard(violations)
             else:
                 result = run_in_sandbox(
                     code=code, df_raw=df_raw, lookups=lookups, run_id=run_id, attempt=attempt, timeout=90
                 )
                 if not result.get("ok"):
-                    rec.update(stage="sandbox", summary=f"sandbox failed: {_short(result.get('error'))}")
+                    rec.update(stage="sandbox", summary=f"sandbox failed: {result.get('error')}")
+                    rec["failed_checks"] = [{
+                        "name": "sandbox",
+                        "detail": "\n".join(
+                            part for part in (
+                                str(result.get("error") or ""),
+                                str(result.get("traceback") or "")[-2000:],
+                            ) if part
+                        ),
+                    }]
                     feedback = _feedback_sandbox(result)
                 else:
                     qa_report = run_qa(
@@ -200,7 +225,7 @@ def run_pipeline(
                     rec["stage"] = "qa"
                     if failed:
                         rec["summary"] = "QA failed: " + ", ".join(c["name"] for c in failed)
-                        rec["failed_checks"] = [{"name": c["name"], "detail": c["detail"][:300]} for c in failed]
+                        rec["failed_checks"] = [{"name": c["name"], "detail": c["detail"]} for c in failed]
                         feedback = _feedback_qa(qa_report)
                     else:
                         rec.update(ok=True, summary="QA passed")
@@ -226,7 +251,7 @@ def run_pipeline(
         _db_update_run(
             run_id,
             status="needs_help",
-            error_log={"attempts": attempts, "last_error": last.get("summary"), "last_feedback": (feedback or "")[:1500]},
+            error_log={"attempts": attempts, "last_error": last.get("summary"), "last_feedback": feedback or ""},
             finish=True,
         )
         _db_update_notification(nid, "needs_help")
